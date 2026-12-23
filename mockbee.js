@@ -1,1623 +1,238 @@
-/* ============================================================
-   MOCK SPELLING BEE — the Arcade's competition game.
-
-   Spelling Quest was fifteen seasons of story with a boss at the end of each.
-   It was a story mode wearing a spelling bee's clothes. This is the thing the
-   child is actually training for: eleven spellers on a stage, one word each,
-   miss and you sit down.
-
-   Ten rivals, each a real competitor rather than a difficulty number — an age,
-   a skill, a temperament and a speciality. Pip is eight and fast and reckless.
-   Theo asks for every legal question and takes forever. Vesper is fifteen, has
-   won this before, and does not get nervous. They spell in draw order, they
-   misspell in plausible ways, and they go out when they miss.
-
-   And an announcer who calls it like a final: introduces the round, names the
-   speller, holds the pause, rings the bell, and gets louder as the field thins.
-
-   Uses app3 globals: state, render, active, save, addCoins, sfx, burstConfetti,
-   flash, say, deviceSpeak, corpusSlice, esc, escA, iconSVG, SB_AVATAR, logBand,
-   markMastered, nkey, fmtN. Registers actions on `app` (a top-level const in
-   app3's scope, NOT window.app) and renders via the nav hook.
-   ============================================================ */
-(function () {
-  'use strict';
-  const app2 = app;                       /* app3's top-level const */
-  const LS = 'sb_mockbee';
-
-  /* ---------------- the field ----------------
-     Ten rivals. skill is the base chance of getting a word of their own level
-     right; nerve is how much late-round pressure moves that number (high nerve =
-     barely at all, low nerve = a lot); spec is an origin they are unusually good
-     at; pace is how long they take at the microphone, which is characterisation
-     as much as timing. */
-  const BOTS = [
-    { id: 'pixel', lvl: .18, name: 'Pip', age: 8, skill: .52, nerve: .74, voc: 0.40, vtell: 'spells at a sprint and has never once asked what it means', spec: null, pace: 620,
-      note: 'Eight, and spells at a sprint. Brilliant or gone.', vary: .22,
-      tell: 'starts before the pronouncer finishes' },
-    { id: 'koi', lvl: .24, name: 'Nova', age: 9, skill: .58, nerve: .70, voc: 0.56, vtell: 'reads more than she lets on', spec: /old english|germanic/i, pace: 1150,
-      note: 'Steady. Short words are hers and she knows it.', vary: .08,
-      tell: 'says the word twice, always' },
-    { id: 'beaker', lvl: .32, name: 'Rafi', age: 10, skill: .63, nerve: .58, voc: 0.74, vtell: 'takes the Latin root apart, so the meaning falls out of it', spec: /latin/i, pace: 1300,
-      note: 'Takes every Latin root apart before he writes it.', vary: .10,
-      tell: 'traces the letters on his palm' },
-    { id: 'panda', lvl: .38, name: 'Suki', age: 11, skill: .66, nerve: .93, voc: 0.62, vtell: 'steady here too', spec: null, pace: 1400,
-      note: 'Unshakeable. The lights do nothing to her.', vary: .07,
-      tell: 'breathes out, then spells' },
-    { id: 'comet', lvl: .42, name: 'Dax', age: 11, skill: .71, nerve: .34, voc: 0.50, vtell: 'can spell words he could not define at gunpoint', spec: null, pace: 700,
-      note: 'Fastest here in round one. Watch him in round six.', vary: .16,
-      tell: 'rocks on his heels' },
-    { id: 'astro', lvl: .44, name: 'Mira', age: 12, skill: .70, nerve: .66, voc: 0.79, vtell: 'Greek gives her the meaning before the spelling', spec: /greek/i, pace: 1250,
-      note: 'Greek is her language. Ask her for the origin and smile.', vary: .09,
-      tell: 'asks for the language of origin every time' },
-    { id: 'scopey', lvl: .43, name: 'Theo', age: 12, skill: .69, nerve: .80, voc: 0.85, vtell: 'asks for the definition every time — and remembers it', spec: null, pace: 2100,
-      note: 'Asks all four questions. Every word. No exceptions.', vary: .06,
-      tell: 'asks all four questions, every single word' },
-    { id: 'melody', lvl: .52, name: 'Ines', age: 13, skill: .74, nerve: .72, voc: 0.71, vtell: 'French roots, French meanings', spec: /french/i, pace: 1200,
-      note: 'French endings hold no silence she has not heard.', vary: .08,
-      tell: 'mouths the word in French first' },
-    { id: 'samurai', lvl: .62, name: 'Kwame', age: 14, skill: .80, nerve: .78, voc: 0.81, vtell: 'no weakness here either', spec: /latin|greek/i, pace: 1100,
-      note: 'No weakness anybody has found yet.', vary: .06,
-      tell: 'hands behind his back, dead still' },
-    { id: 'goldlegend', lvl: .72, name: 'Vesper', age: 15, skill: .87, nerve: .95, voc: 0.88, vtell: 'knows the list the way other people know a song', spec: null, pace: 900,
-      note: 'Won this last year. Has not looked at anyone since.', vary: .05,
-      tell: 'does not ask for anything' },
-  ];
-
-  /* ---------------- the rounds, in the Scripps shape ----------------
-     A national bee is not a single ladder of spelling rounds. It runs in
-     SEGMENTS, and every segment is the same three things: you spell, then you
-     answer for meaning, then — when the field is small enough to need deciding
-     rather than thinning — you go to the spell-off. Scripps stages that as
-     Preliminaries, Quarterfinals, Semifinals and Finals, and this does the same,
-     except the stage advances when the field thins rather than when a calendar
-     day ends, because this is one sitting with eleven spellers.
-
-     `pct` is the slice of the ranked bee list a round draws from — a percentile
-     window rather than a library y-band, because the library's y only reaches 7
-     with any depth and a band of [8,9] has almost nothing in it. Windows overlap
-     the way a real list does. `press` is the pressure multiplier: what turns a
-     nervous speller's fifth round into a coin toss.
-     The opening round does not eliminate — the announcer says so, so it is true. */
-  const STAGES = [
-    { name: 'Preliminaries', pct: [0, .30], press: .25,
-      open: 'Eleven spellers. The preliminaries decide who is still here at lunch.' },
-    { name: 'Quarterfinals', pct: [.26, .58], press: .55,
-      open: 'Quarterfinals. The list gets longer and the room gets quieter.' },
-    { name: 'Semifinals', pct: [.54, .82], press: .8,
-      open: 'Semifinals. Everything from here is a word that has ended somebody’s bee.' },
-    { name: 'Finals', pct: [.78, 1], press: 1,
-      open: 'The finals. Championship words, and one microphone left.' },
-  ];
-  /* The three parts of a segment, in the order a bee actually runs them. Spelling
-     opens because that is what a bee is; the vocabulary round is second, the way
-     Scripps puts the meaning segment after the spelling one; the spell-off closes
-     because it decides rather than thins, and a decider makes no sense as an
-     opener. */
-  const SEGMENT = [
-    { kind: 'spell', sub: 'oral spelling',
-      line: 'Spell it as you hear it. Miss it and you sit down.' },
-    { kind: 'vocab', sub: 'word meanings',
-      line: 'Now the meanings. Four choices, one right, and no second guess.' },
-    { kind: 'lightning', sub: 'the spell-off',
-      line: 'Ninety seconds. Spell as many as you can. The lowest score goes out.' },
-  ];
-  const SEG_LEN = SEGMENT.length;
-  /* The stage a round belongs to. It climbs with the segment, but it also jumps
-     when the field collapses — with eleven spellers a run of bad luck can leave
-     three standing in the second segment, and calling that "Quarterfinals" while
-     three people fight for a title reads as a bug. */
-  function stageFor(seg, liveN) {
-    let i = Math.min(seg, STAGES.length - 1);
-    if (liveN <= 2) i = STAGES.length - 1;
-    else if (liveN <= 4) i = Math.max(i, STAGES.length - 2);
-    else if (liveN <= 6) i = Math.max(i, 1);
-    return i;
-  }
-  const NUMERAL = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',
-    'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen'];
-  /* Two spellers trading championship words under the two-word rule can go on all
-     night — the simulator once found a bee that reached round fifty-three. So the
-     hall escalates: past the last stage the list climbs to its very top, and after
-     three further segments the championship rule is suspended and the next miss
-     ends it. Sudden death is how real bees close, and it guarantees this one does. */
-  const SUDDEN_AT = 3;
-  function roundAt(n, liveN) {
-    const seg = Math.floor(n / SEG_LEN);
-    const part = SEGMENT[n % SEG_LEN];
-    const si = stageFor(seg, liveN == null ? 99 : liveN);
-    const st = STAGES[si];
-    const over = Math.max(0, seg - (STAGES.length - 1));
-    const sudden = over >= SUDDEN_AT && part.kind === 'spell';
-    return {
-      kind: part.kind, sub: part.sub, stage: st.name, stageI: si, seg: seg,
-      name: st.name + ' · ' + (part.kind === 'spell' ? 'Round ' + (NUMERAL[seg] || (seg + 1))
-        : part.kind === 'vocab' ? 'Vocabulary' : 'Spell-off'),
-      pct: [Math.min(.94, st.pct[0] + over * .03), Math.min(1, st.pct[1] + over * .01)],
-      press: st.press + over * .2,
-      safe: n === 0 ? 1 : 0,
-      sudden: sudden ? 1 : 0,
-      line: n === 0 ? 'Everybody gets one, and nobody goes out. Find your feet.'
-        : sudden ? 'Sudden death. The championship rule is suspended — the next miss ends this bee.'
-        : (n % SEG_LEN === 0 && seg <= STAGES.length - 1) ? st.open : part.line,
-    };
-  }
-
-  /* ---------------- the announcer ----------------
-     Authored pools rather than one line per event, because the child will hear
-     these many times and a bee announcer who repeats himself is a robot. */
-  /* THE ANNOUNCER, CUT TO SIZE.
-     Seventy-eight lines across twenty-four pools, which was written for variety
-     when the announcer was only ever going to be read. If any of it is to be
-     RECORDED, every line is a clip and every placeholder multiplies it — a single
-     "Number {n}, {name}. {age}, and {tell}." is ten spellers by eleven draw
-     numbers, a hundred and ten recordings for one sentence. Cutting to two lines
-     a pool takes the set from 78 to 41 without losing the voice: a bee announcer
-     repeats himself anyway, and a child hears these many times.
-
-     AND {name} NOW SITS AT A SENTENCE BOUNDARY, always first or last, never
-     buried mid-clause. That is what lets the name be spoken separately — by the
-     device's own voice, live — while the rest of the line stays fixed. It is the
-     one part that can never be pre-recorded without a clip per speller, so it is
-     the one part that is deliberately detachable. Do not move a {name} back into
-     the middle of a sentence. */
-  const SAY = {
-    open: ['Ladies and gentlemen — eleven spellers, one microphone. Only one of you walks out with it.',
-      'The lights are up. Somewhere in this room is a champion who does not know it yet.'],
-    draw: ['You have drawn number {n}. Remember it — it is your place in every round tonight.',
-      'Number {n}. That is where you stand, and that is when you spell.'],
-    roundIn: ['{round}. {line}', '{round} — {sub}. {line}'],
-    callMe: ['Speller number {n}. Your word, please.', 'Number {n} — this one is yours.'],
-    callBot: ['{name} — {age}, and {tell}.', '{name}, number {n}, to the microphone.'],
-    /* the meaning round has its own calls — a bee announcer does not ask you to
-       spell a word and then read you four definitions in the same breath */
-    callVocMe: ['Speller number {n}. Not the spelling this time — the meaning.',
-      'Number {n}. Four meanings on the board. One of them is yours.'],
-    callVocBot: ['{name}, for the meaning.', '{name} — {vtell}.'],
-    boltIn: ['Ninety seconds on the clock. Spell everything you can.',
-      'This is the spell-off. No turns, no order — just the clock.'],
-    boltEnd: ['Time. Pencils down.', 'Time is called.'],
-    botRight: ['Correct.', 'Clean. Not a hesitation in it.'],
-    botWrong: ['No. The word was {word}.', 'That is incorrect. The bell, please.'],
-    meRight: ['Correct! You are still in.', 'Right — one more round survived.'],
-    meWrong: ['No — I am sorry. The word was {word}.',
-      'That is not it. {word}. Take a seat, and take it proudly.'],
-    /* round one takes nobody, so a miss there gets a different bell */
-    botSafe: ['Not quite — but this is the warm-up, and the warm-up forgives.',
-      'Incorrect, and it costs nothing tonight. Not yet.'],
-    meSafe: ['Not quite. The word was {word} — but the warm-up forgives. You are still in.',
-      'No. {word}. Round one takes nobody, so shake it off and stay standing.'],
-    thin: ['Five left.', 'We are down to four.', 'Three spellers. Three.',
-      'And then there were two. Championship rules from here.'],
-    finalTwo: ['Championship rules now. Miss, and your rival can end this with two correct words.',
-      'Two left. From here, one miss can lose it — if the other takes that word and the next.'],
-    c2First: ['{name} — the missed word first. Then one more, and this bee is over.',
-      '{name}, take the word that was just missed.'],
-    c2Champ: ['{name} — the championship word, please.',
-      '{name}: get this one, and you are the champion.'],
-    c2Miss: ['No — that hands the bee back. {back} still in it. We go again.',
-      'Incorrect, and the bee is not over. {back} back on their feet.'],
-    winMe: ['THAT IS IT! Ladies and gentlemen — your champion!',
-      'That is the championship word, spelled correctly. It is over!'],
-    winBot: ['{name} is your champion.', '{name} spells the championship word. It is over.'],
-    outMe: ['You finish {place}. Out of eleven — that is a real result.',
-      '{place} place. The hall applauds; they know how far that is.'],
-    allMiss: ['Nobody spelled it. Under the rules, everybody stays. We go again.',
-      'A clean sweep of misses — so nobody goes out. Back to the top of the order.'],
-  };
-  const fill = (t, v) => String(t).replace(/\{(\w+)\}/g, (m, k) => (v && v[k] != null) ? v[k] : m);
-  /* pick() also remembers WHICH line it chose, so announce() can find the matching
-     recording without every call site having to name it. The pool is resolved from
-     the array itself rather than passed in — the call sites already read
-     `pick(SAY.botRight, seed)` and adding an argument to forty of them would be a
-     lot of churn for a lookup the array reference already answers. */
-  const POOL_OF = new Map();
-  let _pick = null;
-  const pick = (arr, seed) => {
-    const i = Math.abs(seed | 0) % arr.length;
-    if (!POOL_OF.size) { try { Object.keys(SAY).forEach(k => POOL_OF.set(SAY[k], k)); } catch (e) {} }
-    const pool = POOL_OF.get(arr);
-    _pick = pool ? { pool: pool, i: i, raw: arr[i] } : null;
-    return arr[i];
-  };
-
-  /* ---------------- state ---------------- */
-  const mb = () => state.mb;
-  function prog() { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch (e) { return {}; } }
-  function saveProg(p) { try { localStorage.setItem(LS, JSON.stringify(p)); } catch (e) {} }
-
-  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; } return a; };
-
-  /* How hard is this word, 0..1. Words drawn from the ranked bee list carry
-     their own percentile in `_h`, which is the honest answer; anything that
-     arrives from elsewhere falls back to the library's y plus a length tax,
-     because a nine-letter y-5 word beats a five-letter y-5 word at the mic. */
-  function hardness(w) {
-    if (typeof w._h === 'number') return w._h;
-    const y = clamp((w.y || 3), 1, 9);
-    return clamp((y - 1) / 8 * .82 + clamp(((w.w || '').length - 6) / 12, 0, 1) * .18, 0, 1);
-  }
-
-  /* Does this bot get it? Everyone starts from the same steady hand (BASE) and
-     the answer turns on the gap between the word and the level they are
-     comfortable at: inside their range they are near-certain, above it they
-     fall away fast. Pressure is always a cost, and nerve is what buys it off —
-     which is why Dax leads round one and loses round six. Vary is the
-     day-to-day wobble that stops a bot being a lookup table. */
-  const BASE = .84, SPREAD = 1.5, PRESS = .55;
-  function botSpells(bot, w, press) {
-    const spec = (bot.spec && bot.spec.test(w.o || '')) ? .10 : 0;
-    const fit = ((bot.lvl != null ? bot.lvl : .4) - hardness(w)) * SPREAD;
-    const nerve = -press * (1 - bot.nerve) * PRESS;
-    const wobble = (Math.random() - .5) * bot.vary * 2;
-    return Math.random() < clamp(BASE + spec + fit + nerve + wobble, .04, .97);
-  }
-
-  /* A wrong answer should look like something a child would actually write, not
-     like noise: the doubles, the schwa endings, the silent letters and the ie/ei
-     flip are where bees are lost. */
-  const SLIPS = [
-    [/([bcdfglmnprst])\1/, m => m[0]],                 // doubled -> single
-    [/ie/, 'ei'], [/ei/, 'ie'],
-    [/ance$/, 'ence'], [/ence$/, 'ance'],
-    [/ible$/, 'able'], [/able$/, 'ible'],
-    [/ph/, 'f'], [/ough/, 'uff'],
-    [/([aeiou])r([aeiou])/, '$1rr$2'],                 // single -> doubled
-    [/^(k)(n)/, '$2'], [/^(w)(r)/, '$2'],              // drop a silent head
-    [/e$/, ''], [/([^aeiou])y$/, '$1ie'],
-    [/tion$/, 'sion'], [/sion$/, 'tion'],
-    [/c([ei])/, 's$1'], [/s([ei])/, 'c$1'],
-  ];
-  function misspell(word) {
-    const w = String(word || '');
-    const cands = SLIPS.filter(([re]) => re.test(w));
-    if (cands.length) {
-      const [re, to] = cands[Math.floor(Math.random() * cands.length)];
-      const out = typeof to === 'function' ? w.replace(re, to) : w.replace(re, to);
-      if (out && out.toLowerCase() !== w.toLowerCase()) return out;
-    }
-    /* nothing bit — drop a middle vowel, which is the schwa mistake */
-    const i = w.slice(1, -1).search(/[aeiou]/);
-    return i >= 0 ? w.slice(0, i + 1) + w.slice(i + 2) : w + 'e';
-  }
-
-  /* ---------------- word supply ----------------
-     A bee is only as good as its list. Drawing on the whole 40k library by y-band
-     puts dictionary tail on the stage — `abidingness` is a y-5 word and no bee has
-     ever asked for it. So the hall keeps its own list: the ~4,650 words the library
-     has actually tagged as competition words (`nt` — the finals lists and the
-     Primary / Junior / Advanced / Senior tiers), ranked once by difficulty. Each
-     round takes a percentile window of that ranking, which is how the ladder runs
-     pie → hobbit → dogma → oregano → melee → dhole → harmattan → benthamite. */
-  const BEE_TIER = /North South Finals|Senior|Advanced|Junior|Primary|NWFinal/i;
-  let _beeList = null, _beeFrom = 0;
-  function beeList() {
-    const src = (window.SB_DATA && SB_DATA.nsf) || [];
-    /* the library arrives in shards, so a list built at boot would be the first
-       shard only — rebuild whenever the corpus has grown underneath us */
-    if (_beeList && src.length === _beeFrom) return _beeList;
-    _beeFrom = src.length;
-    const out = [];
-    for (const w of src) {
-      if (!w || !w.w || !w.d || w.d.length < 5) continue;
-      if (!/^[a-z]{3,}$/i.test(w.w)) continue;
-      if (!w.nt || !BEE_TIER.test(w.nt)) continue;
-      out.push(w);
-    }
-    /* rank: the library's own difficulty first, length as the tie-break */
-    const sc = w => clamp(w.y || 3, 1, 9) * 10 + Math.min(20, (w.w.length - 4) * 1.6);
-    out.sort((a, b) => sc(a) - sc(b) || a.w.length - b.w.length);
-    /* every word carries its own percentile, which is what the bots are judged on */
-    _beeList = out.map((w, i) => ({ ...w, _h: out.length > 1 ? i / (out.length - 1) : .5 }));
-    return _beeList;
-  }
-
-  /* Optional player-chosen hardness — shifts the whole percentile window the child's
-     words are drawn from, easier (down) or harder (up). 'auto' keeps the bee's own ramp. */
-  function mbDiffShift() { try { const d = (active() && active().mbDiff) || 'auto';
-    return { auto: 0, easy: -0.24, medium: -0.08, hard: 0.12, champ: 0.26 }[d] || 0; } catch (e) { return 0; } }
-  function roundWords(R, n) {
-    const list = beeList();
-    let pool = [];
-    if (list.length > 60 && R.pct) {
-      const sh = mbDiffShift();
-      const p0 = Math.max(0, Math.min(0.9, R.pct[0] + sh)), p1 = Math.max(0.1, Math.min(1, R.pct[1] + sh));
-      const a = Math.floor(p0 * list.length);
-      const b = Math.max(a + n * 4, Math.ceil(p1 * list.length));
-      pool = list.slice(a, Math.min(b, list.length));
-    }
-    /* the tagged list has not loaded yet (or a build stripped it) — fall back to
-       the y-bands so the bee still runs rather than dying on an empty stage */
-    if (pool.length < n) {
-      const band = R.band || [Math.max(1, Math.round(1 + (R.pct ? R.pct[0] : 0) * 8)),
-        Math.min(9, Math.round(2 + (R.pct ? R.pct[1] : 1) * 8))];
-      try { pool = pool.concat(corpusSlice(band[0], band[1], 600) || []); } catch (e) {}
-      pool = pool.filter(w => w && w.w && w.d && /^[a-z][a-z-]{2,}$/i.test(w.w));
-    }
-    /* NO-REPEAT ACROSS BEES.
-       The app already keeps a per-child log of served words (c.gameLog) and the
-       Arcade games pick around it with pickFresh(). The bee was not part of that:
-       it shuffled a percentile window of beeList() and never looked at the log or
-       wrote to it, so consecutive bees drew from the same few hundred words and a
-       child saw the same ones every time.
-       Words already served are pushed to the BACK rather than dropped, so a thin
-       window still fills — a bee that cannot find a word is worse than one that
-       repeats — but everything fresh comes first. */
-    let recent = null;
-    try { recent = recentGameKeys(active()); } catch (e) {}
-    const seen = new Set(); const fresh = [], stale = [];
-    for (const w of shuffle(pool.slice())) {
-      if (!w || !w.w) continue;
-      const k = nkey(w.w); if (seen.has(k)) continue; seen.add(k);
-      ((recent && recent.has(k)) ? stale : fresh).push(w);
-      if (fresh.length >= n) break;
-    }
-    const out = fresh.concat(stale).slice(0, n);
-    /* last resort: a bee with no list is not a bee, so take anything spellable */
-    if (!out.length && list.length) out.push(list[Math.floor(Math.random() * list.length)]);
-    return out;
-  }
-
-  /* ---------------- the vocabulary round ----------------
-     The app already has a meaning question: vocBuildCheck() in app3, which is
-     what the Vocabulary section asks. Reusing it means the child meets exactly
-     the question they have been practising, and there is one implementation
-     rather than two drifting apart.
-
-     The one thing it cannot do unchanged is the late rounds. Its distractors
-     come from gameWordsD(), which is scoped to THIS CHILD's difficulty band —
-     about 180 words for a level-four speller. Put a championship word against
-     three level-four definitions and the right answer is obvious from its
-     register alone, without knowing anything. So the bee widens the pool itself
-     rather than touching the shared function, whose behaviour the Vocabulary
-     section's headless test pins down.
-
-     SB_VOCAB26 is the natural source: 997 words, every one carrying a
-     definition, and it is the actual national vocabulary list. */
-  let _vocPool = null;
-  function vocPool() {
-    if (_vocPool) return _vocPool;
-    const out = [];
-    const push = arr => { for (const w of (arr || [])) if (w && w.w && String(w.d || '').trim().length > 8) out.push(w); };
-    try { push((window.SB_VOCAB26 || {}).words); } catch (e) {}
-    try { push(gameWordsD({ needDef: true })); } catch (e) {}
-    const seen = new Set(); _vocPool = [];
-    for (const w of out) { const k = nkey(w.w); if (seen.has(k)) continue; seen.add(k); _vocPool.push(w); }
-    return _vocPool;
-  }
-  /* EVERY CHOICE IS PUNCTUATED THE SAME WAY, and this is not cosmetic.
-     The answer comes from the round's word and the distractors from wherever the
-     pool found them, and the two banks are written differently: SB_VOCAB26
-     definitions are sentence-cased and end in a period, the library's are
-     lowercase fragments that do not. Printed side by side, the right answer was
-     the only tidy one — a child could learn to pick it without knowing the word,
-     which is a quiz that tests nothing. Normalising all four identically is what
-     makes the question honest. */
-  /* A choice has to be READABLE on a phone, four at a time, under a clock.
-     The raw definitions are not: "necklace" ships as "Jewelry consisting of a
-     cord or chain (often bearing gems) worn about the neck as an ornament
-     (especially by women)", and once the length-matcher pairs that with three
-     equally long ones the screen is a wall of text nobody reads — they just pick
-     the one with a familiar noun in it. So each choice is reduced to the part
-     that actually distinguishes it: parentheticals dropped, one sentence only,
-     and clamped at a word boundary. */
-  const DEF_MAX = 92;
-  function defText(d) {
-    let t = String(d || '').trim().replace(/\s+/g, ' ');
-    /* Asides in brackets are almost never the distinguishing part, and they are
-       where most of the length lives — but a few entries are ENTIRELY bracketed
-       ("(chiefly British) …", "(see also …)"), and stripping those leaves an
-       empty string, which silently drops the question. Keep the strip only when
-       something usable survives it. */
-    const bare = t.replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-    if (bare.length >= 12) t = bare;
-    t = t.replace(/[.;,]+$/, '');
-    /* one sentence: some definitions run to three, and length is a tell */
-    const cut = t.search(/\.\s+[A-Z]/);
-    if (cut > 24) t = t.slice(0, cut);
-    /* still long — cut at a comma or semicolon clause if there is one late
-       enough to stand alone, otherwise at the last whole word */
-    if (t.length > DEF_MAX) {
-      const clause = t.slice(0, DEF_MAX).lastIndexOf(';');
-      const comma = t.slice(0, DEF_MAX).lastIndexOf(',');
-      const at = clause > 34 ? clause : comma > 40 ? comma : -1;
-      if (at > 0) t = t.slice(0, at);
-      else {
-        const sp = t.lastIndexOf(' ', DEF_MAX);
-        t = t.slice(0, sp > 30 ? sp : DEF_MAX).replace(/[,;]$/, '') + '…';
-      }
-    }
-    t = t.replace(/[.;,]+$/, '');
-    return t.charAt(0).toUpperCase() + t.slice(1);
-  }
-  /* One meaning question. Falls back to the app's own builder when the wide pool
-     is unavailable, so a missing data file costs a good question, not the round. */
-  function vocQuestion(w) {
-    const pool = vocPool();
-    /* LENGTH IS THE OTHER TELL. "Pick the longest one" is the oldest trick a
-       child brings to a multiple-choice paper, and it works whenever the right
-       answer is a careful full definition and the wrong ones are three-word
-       stubs. So the distractors are chosen for being CLOSE IN LENGTH to the
-       answer — from a wider candidate list, sorted by how near they land, with
-       enough slack left that the three are not identical in shape. */
-    const mk = (ans, others) => {
-      const A = defText(ans);
-      if (!A) return null;
-      const O = others.map(defText)
-        .filter(x => x && x.toLowerCase() !== A.toLowerCase())
-        .filter((x, i, a) => a.indexOf(x) === i)
-        .sort((x, y) => Math.abs(x.length - A.length) - Math.abs(y.length - A.length));
-      if (O.length < 3) return null;
-      /* take from the nearest six rather than the nearest three, so the set is
-         well-matched without being mechanically so */
-      return { w, answer: A, choices: shuffle([A].concat(shuffle(O.slice(0, 6)).slice(0, 3))) };
-    };
-    if (pool.length >= 8) {
-      const y = w.y || 3;
-      let near = pool.filter(x => nkey(x.w) !== nkey(w.w) && Math.abs((x.y || 3) - y) <= 1);
-      if (near.length < 6) near = pool.filter(x => nkey(x.w) !== nkey(w.w));
-      const q = mk(w.d, shuffle(near.slice()).slice(0, 40).map(x => x.d));
-      if (q) return q;
-    }
-    try {
-      const b = vocBuildCheck([w]);
-      if (b && b[0]) return mk(b[0].answer, b[0].choices.filter(c => c !== b[0].answer));
-    } catch (e) {}
-    return null;
-  }
-  /* A round's worth of questions, one per speller. Words come from the round's
-     own difficulty window, and only ones that carry a usable definition. */
-  function vocWordsFor(R, n) {
-    const from = roundWords(R, n * 4).filter(w => w && String(w.d || '').trim().length > 8);
-    const qs = [];
-    for (const w of from) { const q = vocQuestion(w); if (q) qs.push(q); if (qs.length >= n) break; }
-    if (qs.length < n) {           /* the round list was thin on definitions */
-      for (const w of shuffle(vocPool().slice())) {
-        if (qs.some(q => nkey(q.w.w) === nkey(w.w))) continue;
-        const q = vocQuestion(w); if (q) qs.push(q);
-        if (qs.length >= n) break;
-      }
-    }
-    return qs;
-  }
-  /* Does a rival know this one? Their `voc` rather than their `skill`, nudged by
-     the round's pressure and by whether the word sits in their speciality — a
-     Latin specialist has the root, and the root is most of the meaning. */
-  function botKnows(bot, w, press) {
-    let p = bot.voc == null ? bot.skill : bot.voc;
-    if (bot.spec && bot.spec.test(String(w.o || '') + ' ' + String(w.r || ''))) p += .10;
-    p -= (1 - bot.nerve) * .12 * (press || 0);
-    p -= Math.max(0, ((w.y || 3) - 4)) * .05;
-    p += (Math.random() - .5) * (bot.vary || .1) * 1.4;
-    return Math.random() < clamp(p, .05, .97);
-  }
-
-  /* ---------------- the run ---------------- */
-  app2.mbOpen = () => {
-    state.nav = 'mockbee'; state.screen = 'app';
-    state.mb = { view: 'lobby', field: null, round: 0, seed: (Date.now() / 1000) | 0 };
-    try { window.scrollTo(0, 0); } catch (e) {}
-    render();
-  };
-
-  app2.mbStart = () => {
-    aqStop();          /* a previous bee must not talk over this one */
-    const c = active();
-    /* the draw: eleven numbers in a hat, and one of them is yours */
-    const order = shuffle(BOTS.map((b, i) => ({ kind: 'bot', bot: b, i })).concat([{ kind: 'me' }]));
-    order.forEach((s, i) => { s.n = i + 1; s.in = true; s.hist = []; });
-    const me = order.find(s => s.kind === 'me');
-    state.mb = {
-      view: 'stage', field: order, round: 0, turn: 0, myN: me.n,
-      phase: 'roundIn', word: null, typed: '', asked: {}, log: [],
-      announce: '', busy: false, place: 0, seed: (Date.now() / 1000) | 0,
-      avatar: (c && c.avatar) || 'bizzy', name: (c && c.name) || 'You',
-    };
-    announce(fill(pick(SAY.open, state.mb.seed), {}));
-    after(1400, () => { announce(fill(pick(SAY.draw, state.mb.seed + 1), { n: me.n })); beginRound(); });
-    render();
-  };
-
-  /* ---------------- the announcer's voice ----------------
-     Two faults lived here. The hall spoke at a flat .98 while the whole rest of
-     the app speaks at 0.95 x the child's rate, so the announcer ran faster than
-     everything else and ignored Settings -> Slow entirely. And deviceSpeak
-     cancels whatever is mid-sentence, so every beat scheduled sooner than the
-     line takes to read chopped it — a stream of half-sentences, which is what a
-     glitch sounds like.
-
-     So: the hall speaks at the app's rate, a shade slower because an announcer
-     should be unhurried, and NOTHING is scheduled inside a line that is still
-     being read. `after()` is the only timer this file uses from here on. */
-  const rateOf = () => { try { return 0.90 * (state.voiceRate || 1); } catch (e) { return 0.90; } };
-  /* about 2.8 words a second at that rate, plus a breath at each end */
-  function speakMs(text) {
-    const w = String(text || '').trim().split(/\s+/).filter(Boolean).length;
-    let r = 1; try { r = state.voiceRate || 1; } catch (e) {}
-    return Math.min(8000, 320 + w * 330 / r);
-  }
-  /* wait at least ms, and always long enough for the line in the air to land */
-  function after(ms, fn) {
-    const g = mb();
-    const left = g && g.spokeAt ? Math.max(0, (g.spokeAt + g.spokeMs) - Date.now()) : 0;
-    return setTimeout(fn, Math.max(ms, left));
-  }
-
-  /* announce(shown, spoken)
-       shown   what the card on the stage reads
-       spoken  what the announcer actually says — '' to say nothing
-
-     Reading every line in full is correct and unplayable: a bee where the hall
-     reads a sentence about each of ten rivals before each of them spells takes
-     five minutes to reach round four. So the voice is spent where it earns its
-     keep — the open, the draw, every round, YOUR call and YOUR verdict, the
-     field thinning, championship rules, the finish — and the routine rival
-     chatter is shown on the card and given a two-word call instead, the way a
-     real pronouncer says "Correct." and moves on. */
-  /* THE ANNOUNCER IS VISUAL. THE ONLY AUDIO IN THIS HALL IS THE WORD.
-     He used to be read aloud by the device voice, which fought the word
-     pronunciation for the same channel: deviceSpeak cancels whatever is already
-     speaking, so a called word could be cut off by the next piece of commentary,
-     and on a phone the two voices were indistinguishable anyway. The commentary
-     is on screen where it can be read at leisure; say() keeps the word.
-
-     The `spoken` argument is now only a length hint. Do not delete it: the
-     announcer's speech duration WAS the bee's pacing — after() waits for
-     spokeAt + spokeMs before advancing — so removing the speech without keeping
-     a duration collapses every pause and the bee runs as a blur. It is now the
-     time the line takes to READ, which is close enough to the time it took to
-     hear that the rhythm is unchanged. */
-  /* THE ONE PIECE OF THE ANNOUNCER THAT IS SPOKEN: the speller's name.
-     A pronouncer calling a name aloud is most of what makes a hall feel like a
-     hall, and it is also the one part that could never be pre-recorded — a clip
-     per speller per line, which is where the 827-clip estimate came from. So it
-     is said live by the device's own voice while everything else stays on screen.
-
-     Deliberately NOT deviceSpeak(): that looks for a word clip first, and several
-     of these names are real words in the 41k library (Vesper, Nova, Comet), so a
-     name would sometimes come out in the pronouncer's recorded voice and
-     sometimes in the device's. One voice for names, always, and it is audibly a
-     different one from the word — which is correct, because a name and a word are
-     different things being said.
-
-     Rate 0.95 matches the word library, which was synthesised at 0.95 — so the
-     name and the word land at the same pace and the hall sounds like one person
-     talking, even though one is a recording and one is live. */
-
-  /* ================= ONE VOICE AT A TIME =================
-     The hall has three sound sources and they were all firing independently: the
-     announcer's recorded clips (<audio>), the speller's name (speechSynthesis)
-     and the word (<audio> again). Nothing serialised them, and the two KINDS do
-     not block each other — so announce() started a clip and speakName() started
-     the name over the top of it in the same tick, and deviceSpeak's own
-     speechSynthesis.cancel() then chopped the name off part way through.
-
-     Delays cannot fix that. Two channels playing at once is not a timing problem,
-     it is a missing queue. Everything the bee says now goes through ONE queue, in
-     order, each item waiting for the previous to actually finish — onended for a
-     clip, onend for an utterance — with a duration-derived safety timer under
-     both, because neither event fires reliably on every mobile browser and a hall
-     that goes permanently silent is worse than one that overlaps by a hair.
-
-     `token` invalidates everything in flight when the bee is left or restarted,
-     so an abandoned game cannot talk over the next one. */
-  const AQ = { q: [], busy: false, token: 0, cur: null };
-  function aqStop() {
-    AQ.token++; AQ.q.length = 0; AQ.busy = false;
-    try { if (AQ.cur && AQ.cur.pause) AQ.cur.pause(); } catch (e) {}
-    AQ.cur = null;
-    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
-  }
-  function aqPush(item) { AQ.q.push(item); aqPump(); }
-  function aqPump() {
-    if (AQ.busy) return;
-    const it = AQ.q.shift(); if (!it) return;
-    AQ.busy = true;
-    const tok = AQ.token;
-    let fired = false;
-    const done = () => {
-      if (fired) return; fired = true;
-      if (tok !== AQ.token) return;              /* the bee moved on; drop the rest */
-      AQ.cur = null; AQ.busy = false;
-      setTimeout(aqPump, it.gap == null ? 140 : it.gap);   /* a breath between lines */
-    };
-    const missed = () => { if (it.miss) { try { it.miss(); } catch (e) {} } done(); };
-    try {
-      if (it.kind === 'cb') { try { it.fn(); } catch (e) {} return done(); }
-      if (it.kind === 'tts') {
-        if (!window.speechSynthesis) return done();
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(it.text);
-        u.rate = 0.95 * (Number(state.voiceRate) || 1);
-        u.onend = done; u.onerror = done;
-        window.speechSynthesis.speak(u);
-        const syl = Math.max(1, (String(it.text).match(/[aeiouy]+/gi) || [1]).length);
-        setTimeout(done, Math.min(2600, 420 + syl * 320));
-      } else {
-        const a = new Audio(it.src);
-        AQ.cur = a;
-        a.onended = done; a.onerror = missed;
-        a.play().catch(missed);
-        setTimeout(done, it.max || 9000);        /* rescues a stalled load only */
-      }
-    } catch (e) { done(); }
-  }
-  /* the word, through the queue — a recorded clip when the library has one, the
-     device voice when it does not, which is the same decision deviceSpeak makes */
-  function aqWord(w) {
-    const t = String(w || '').trim(); if (!t) return;
-    let clip = null; try { clip = wordClip(t); } catch (e) {}
-    aqPush(clip ? { kind: 'clip', src: clip, gap: 220 } : { kind: 'tts', text: t, gap: 220 });
-  }
-  /* Seventeen of the fifty lines are deliberately not recorded. Without a memory
-     this asked the network for each of them every time — ten dead requests in one
-     bee. One failure is enough. Not a manifest: it stays correct on its own as
-     clips are added or removed. */
-  const _annGone = new Set();
-  function playAnn(pick) {
-    if (!pick || !pick.pool) return;
-    const key = pick.pool + '-' + pick.i;
-    if (_annGone.has(key)) return;
-    aqPush({ kind: 'clip', src: 'voice/ann/' + key + '.mp3', gap: 160,
-             miss: () => _annGone.add(key) });
-  }
-
-  function speakName(n, then) {
-    const t = String(n || '').trim();
-    if (t) aqPush({ kind: 'tts', text: t, gap: 170 });
-    /* the callback is queued too, so `then` runs when the name has actually been
-       said rather than when it was scheduled — the queue is the ordering now */
-    if (then) aqPush({ kind: 'cb', fn: then, gap: 0 });
-  }
-
-  function announce(text, spoken) {
-    const g = mb(); if (!g) return;
-    const beat = spoken === undefined ? text : spoken;
-    g.announce = text;
-    g.log = (g.log || []).concat([text]).slice(-40);
-    g.spokeAt = Date.now();
-    g.spokeMs = beat ? Math.max(900, speakMs(beat)) : 0;
-    const p = _pick; _pick = null;     /* consume it — one announce, one line */
-    playAnn(p);
-    /* a line that ends where {word} goes finishes on the word's own clip, queued
-       straight after it so the sentence lands as one continuous piece of speech */
-    if (p && /\{word\}\s*\.?\s*$/.test(p.raw || '')) {
-      const w = g.word && g.word.w; if (w) aqWord(w);
-    }
-    render();
-  }
-
-  const alive = () => (mb().field || []).filter(s => s.in);
-
-  /* Going out is recorded in the order it happened, because that order IS the
-     final placing — the last speller to sit down finished second. Round one is
-     a warm-up and takes nobody. */
-  function sitDown(s) {
-    const g = mb();
-    if (roundAt(g.round, alive().length).safe) return false;
-    s.in = false;
-    g.outSeq = (g.outSeq || []).concat([s]);
-    g.roundOut = (g.roundOut || []).concat([s]);
-    return true;
-  }
-
-  /* ---------------- championship rules ----------------
-     The announcer states them at the final two, so the hall has to honour them:
-     with two spellers left, a miss does NOT end the bee. The rival must spell the
-     missed word AND then one more — the championship word — to take it. Miss
-     either and the speller who sat down is back on their feet and it goes on.
-     This is the single most dramatic rule in the sport and it was the announcer
-     making a promise the engine did not keep. */
-  function champTry(misser, missedWord) {
-    const g = mb();
-    if (roundAt(g.round, alive().length).sudden) return false;     /* sudden death: a miss is the end */
-    const rival = g.field.find(s => s.in && s !== misser);
-    if (!rival || !missedWord || !missedWord.w) return false;
-    const extra = (g.words || []).find(w => w && nkey(w.w) !== nkey(missedWord.w))
-      || roundWords(roundAt(g.round, alive().length), 1)[0] || missedWord;
-    g.c2 = { rival, misser, words: [missedWord, extra], step: 0 };
-    after(900, champRun);
-    return true;
-  }
-
-  function champRun() {
-    const g = mb(); if (!g || g.view !== 'stage' || !g.c2) return;
-    const c2 = g.c2, s = c2.rival;
-    g.word = c2.words[c2.step];
-    if (!g.word || !g.word.w) { g.c2 = null; return finish(); }
-    g.typed = ''; g.asked = {}; g.atMic = s; g.lastPractice = null;
-    const name = s.kind === 'me' ? 'You' : s.bot.name;
-    announce(fill(pick(c2.step === 0 ? SAY.c2First : SAY.c2Champ, g.seed + c2.step * 3), { name }));
-    if (s.kind === 'me') {
-      g.phase = 'me';
-      after(700, () => aqWord(g.word.w));
-      render();
-    } else {
-      g.phase = 'bot'; g.botStep = 0; g.botOut = '';
-      callBotToMic(s, clamp(s.bot.pace * .5, 600, 1200));
-    }
-  }
-
-  function champAfter(ok) {
-    const g = mb(); const c2 = g.c2; if (!c2) return;
-    if (!ok) {
-      g.c2 = null;
-      const m = c2.misser; m.in = true;
-      g.outSeq = (g.outSeq || []).filter(s => s !== m);
-      announce(fill(pick(SAY.c2Miss, g.seed + g.round), {
-        name: c2.rival.kind === 'me' ? 'You' : c2.rival.bot.name,
-        back: m.kind === 'me' ? 'You are' : (m.bot.name + ' is') }));
-      g.round++; g.redo = 0;
-      after(1200, beginRound); return;
-    }
-    if (c2.step === 0) { c2.step = 1; after(800, champRun); return; }
-    g.c2 = null;
-    after(800, finish);
-  }
-
-  function beginRound() {
-    const g = mb(); if (!g) return;
-    const live = alive();
-    const R = roundAt(g.round, live.length);
-    g.turn = 0; g.roundMissed = 0; g.roundTook = 0; g.roundOut = [];
-    g.kind = R.kind;
-    /* The spell-off is the one round that is not taken in turn: everybody spells
-       at once against the same clock, so it needs no per-speller word list and it
-       opens straight into the timer rather than calling a name. */
-    if (R.kind === 'lightning') {
-      g.words = roundWords(R, 40);
-      g.phase = 'boltIn';
-      announce(fill(pick(SAY.roundIn, g.seed + g.round * 7), { round: R.name, sub: R.sub, line: R.line }));
-      render();
-      after(1400, startBolt); return;
-    }
-    if (R.kind === 'vocab') {
-      g.vqs = vocWordsFor(R, live.length + 2);
-      /* No usable meaning questions — skip rather than stall the bee on a round
-         it cannot ask. A thin definition set is a data problem, not a bee. */
-      if (!g.vqs.length) { g.round++; return after(200, beginRound); }
-      g.words = g.vqs.map(q => q.w);
-    } else {
-      g.words = roundWords(R, live.length + 2);
-    }
-    g.phase = 'call';
-    announce(fill(pick(SAY.roundIn, g.seed + g.round * 7), { round: R.name, sub: R.sub, line: R.line }));
-    if (live.length === 2 && !g.saidFinal) { g.saidFinal = true;
-      after(600, () => announce(pick(SAY.finalTwo, g.seed))); }
-    after(900, nextTurn);
-  }
-
-  function nextTurn() {
-    const g = mb(); if (!g || g.view !== 'stage') return;
-    const live = alive();
-    if (!live.length) { return finish(); }
-    if (g.turn >= live.length) {
-      /* round over. Real bee rule: if every speller in a round missed, nobody
-         goes out and the round runs again. */
-      if (!roundAt(g.round, live.length).safe && g.roundMissed && g.roundTook
-          && g.roundMissed >= g.roundTook && (g.redo = (g.redo || 0) + 1) <= 2) {
-        (g.roundOut || []).forEach(s => { s.in = true; });
-        g.outSeq = (g.outSeq || []).filter(s => s.in === false);
-        g.roundOut = [];
-        announce(pick(SAY.allMiss, g.seed + g.round));
-        after(900, () => { beginRound(); }); return;
-      }
-      const left = alive();
-      if (left.length <= 1) return finish();
-      /* the field-thinning call lands once per threshold, not every round the
-         count happens to sit there */
-      if (left.length <= 5) {
-        const li = left.length === 5 ? 0 : left.length === 4 ? 1 : left.length === 3 ? 2 : 3;
-        g.saidThin = g.saidThin || {};
-        if (!g.saidThin[li]) { g.saidThin[li] = 1; announce(SAY.thin[li] || ''); }
-      }
-      g.round++; g.redo = 0;
-      after(700, beginRound); return;
-    }
-    const s = live[g.turn];
-    g.atMic = s;                     /* who is actually at the microphone, which
-                                        is NOT live[turn] once turn advances */
-    const R = roundAt(g.round, live.length);
-    g.typed = ''; g.asked = {}; g.lastPractice = null;
-
-    /* ---- the vocabulary round takes its turns the same way, but the question
-            is a meaning rather than a spelling, so it branches here rather than
-            duplicating the whole turn machinery. ---- */
-    if (R.kind === 'vocab') {
-      g.vq = (g.vqs && g.vqs.length) ? g.vqs[g.turn % g.vqs.length] : null;
-      if (!g.vq) return finish();
-      /* a new question wipes the last one's feedback, or the child reads someone
-         else's result under their own word */
-      g.word = g.vq.w; g.vPick = null; g.vprac = null; g.lastVPrac = null;
-      try { logGameWord(nkey(g.vq.w.w)); } catch (e) {}
-      if (s.kind === 'me') {
-        g.phase = 'vme';
-        announce(fill(pick(SAY.callVocMe, g.seed + g.turn), { n: s.n }));
-        speakName(g.name, () => aqWord(g.vq.w.w));
-        render();
-      } else {
-        /* A rival's meaning question is the child's question too — exactly the way
-           a rival's WORD is, with the thirty-second window before they spell it.
-           Before this, the word was never pronounced and the four choices were
-           never shown on a rival's turn: the child watched a letter appear beside
-           a name and learned nothing. Now they hear it, see the options, and have
-           thirty seconds to choose before the rival answers. */
-        g.phase = 'vprac';
-        g.vprac = { pick: null, deadline: Date.now() + 30000, forBot: s };
-        announce(fill(pick(SAY.callVocBot, g.seed + g.turn * 3 + g.round),
-          { name: s.bot.name, n: s.n, vtell: s.bot.vtell || 'thinks about it' }));
-        speakName(s.bot.name, () => aqWord(g.vq.w.w));
-        render();
-        vpracTick();
-      }
-      return;
-    }
-
-    g.word = (g.words && g.words.length) ? g.words[g.turn % g.words.length] : null;
-    /* the list came back empty — end the bee on the spellers still standing
-       rather than putting a speller in front of a word that does not exist */
-    if (!g.word || !g.word.w) return finish();
-    /* served — record it so the next bee, and every other game, picks around it */
-    try { logGameWord(nkey(g.word.w)); } catch (e) {}
-    if (s.kind === 'me') {
-      g.phase = 'me';
-      announce(fill(pick(SAY.callMe, g.seed + g.turn), { n: s.n }));
-      /* the word waits for the name to finish, not for a guessed delay */
-      speakName(g.name, () => aqWord(g.word.w));
-      render();
-    } else {
-      g.phase = 'bot'; g.botStep = 0; g.botOut = '';
-      announce(fill(pick(SAY.callBot, g.seed + g.turn * 3 + g.round), { name: s.bot.name, age: s.bot.age + ' years old', tell: s.bot.tell, n: s.n }),
-        s.bot.name + ', number ' + s.n + '.');
-      /* the rival's word waits on their name too — callBotToMic keeps its own
-         pacing delay on top, so the beat is name, pause, word */
-      speakName(s.bot.name, () => callBotToMic(s, clamp(s.bot.pace * .3, 300, 700)));
-    }
-  }
-
-  /* ---------------- the spell-off ----------------
-     The one round that is not taken in turn. Scripps runs it when a traditional
-     finish is needed: every remaining speller gets the same ninety seconds and
-     spells as many as they can off a prepared list, and the count decides it.
-     Here it closes every segment, which is what gives the bee its rhythm —
-     spell, define, then race — and it is the only round that ranks rather than
-     merely eliminating, so it is the one that can break a tie between two
-     spellers who never miss.
-     The rivals are simulated rather than animated: eleven progress bars ticking
-     at once is noise, and the child has ninety seconds of their own to spend. */
-  const BOLT_MS = 90000;
-  function startBolt() {
-    const g = mb(); if (!g) return;
-    const live = alive();
-    const R = roundAt(g.round, live.length);
-    g.phase = 'bolt';
-    g.bolt = { i: 0, typed: '', got: 0, miss: 0, deadline: Date.now() + BOLT_MS, done: [], tick: 1 };
-    announce(pick(SAY.boltIn, g.seed + g.round));
-    render();
-    aqWord((g.words[0] || {}).w || '');
-    boltTick(1);
-  }
-  /* One clock, not one per submitted word. mbBoltGo used to restart the tick,
-     so by the fifteenth word fifteen loops were racing the same deadline and
-     each one would have called endBolt(). The token means only the newest loop
-     survives, and submitting a word does not need to touch the clock at all. */
-  function boltTick(token) {
-    const g = mb(); if (!g || g.phase !== 'bolt' || !g.bolt) return;
-    if (token !== g.bolt.tick) return;
-    if (Date.now() >= g.bolt.deadline) return endBolt();
-    try {
-      const el = document.getElementById('mb-bolt-clock');
-      if (el) el.textContent = Math.ceil((g.bolt.deadline - Date.now()) / 1000) + 's';
-    } catch (e) {}
-    setTimeout(() => boltTick(token), 250);
-  }
-  app2.mbBoltType = v => { const g = mb(); if (g && g.bolt) g.bolt.typed = String(v || ''); };
-  /* Submit one word: score it, move to the next, and speak it. The input is
-     patched rather than re-rendered so the caret does not jump mid-race. */
-  app2.mbBoltGo = () => {
-    const g = mb(); if (!g || g.phase !== 'bolt' || !g.bolt) return;
-    const b = g.bolt;
-    const w = g.words[b.i % g.words.length];
-    if (!w) return endBolt();
-    const ok = sameSpelling(b.typed || '', w.w);
-    if (ok) b.got++; else b.miss++;
-    b.done.push({ w: w.w, typed: b.typed, ok });
-    try { logGameWord(nkey(w.w)); } catch (e) {}
-    b.typed = ''; b.i++;
-    try { sfx(ok ? 'right' : 'wrong'); } catch (e) {}
-    const next = g.words[b.i % g.words.length];
-    render();
-    /* the spell-off is a race: the next word jumps the queue rather than
-       waiting behind the last one */
-    if (next) { aqStop(); aqWord(next.w); }
-  };
-  /* A rival's ninety seconds, in one number. Their spelling skill sets the rate
-     and their nerve sets how much the clock costs them, so the ordering is the
-     same ordering the spelling rounds would give — just resolved faster. */
-  function botBolt(bot, press) {
-    const rate = 6 + bot.skill * 16;                      /* words attempted */
-    const n = Math.max(3, Math.round(rate * (.85 + Math.random() * .3)));
-    let got = 0;
-    for (let i = 0; i < n; i++) {
-      let p = bot.skill - (1 - bot.nerve) * .18 * (press || 0) + (Math.random() - .5) * (bot.vary || .1);
-      if (Math.random() < clamp(p, .05, .97)) got++;
-    }
-    return got;
-  }
-  function endBolt() {
-    const g = mb(); if (!g || !g.bolt) return;
-    const live = alive();
-    const R = roundAt(g.round, live.length);
-    g.phase = 'boltDone';
-    announce(pick(SAY.boltEnd, g.seed + g.round));
-    /* score everybody, then sit down the lowest — the spell-off ranks, so it
-       takes exactly one speller regardless of how many missed */
-    const board = live.map(s => ({ s, score: s.kind === 'me' ? g.bolt.got : botBolt(s.bot, R.press) }));
-    board.forEach(r => { r.s.boltScore = r.score; });
-    board.sort((a, b) => a.score - b.score || Math.random() - .5);
-    g.boltBoard = board.map(r => ({ name: nameOf(r.s), me: r.s.kind === 'me', score: r.score }))
-      .slice().sort((a, b) => b.score - a.score);
-    /* nobody goes out if that would end the bee early — the last two are decided
-       by spelling, not by a race */
-    const loser = live.length > 2 ? board[0].s : null;
-    render();
-    after(2200, () => {
-      const gg = mb(); if (!gg) return;
-      if (loser) {
-        loser.hist.push(false);
-        sitDown(loser);
-        announce(nameOf(loser) + ' spelled the fewest. Thank you, speller.');
-      } else {
-        announce('Both of you held. We go back to the words.');
-      }
-      gg.boltBoard = null; gg.bolt = null;
-      const left = alive();
-      if (left.length <= 1) return finish();
-      gg.round++; gg.redo = 0;
-      after(1200, beginRound);
-    });
-  }
-
-  /* ---- the child's thirty seconds on a rival's meaning question ----
-     Mirrors practiceTick/endPractice for the spelling round: the clock is patched
-     in place rather than re-rendered, because a full render on every tick would
-     throw away the child's selection highlight and, on the spelling side, their
-     half-typed word. */
-  function vpracTick() {
-    const g = mb(); if (!g || g.phase !== 'vprac' || !g.vprac) return;
-    const left = g.vprac.deadline - Date.now();
-    if (left <= 0) return endVprac();
-    try { const el = document.getElementById('mb-vcount'); if (el) el.textContent = Math.ceil(left / 1000) + 's'; } catch (e) {}
-    setTimeout(vpracTick, 400);
-  }
-  app2.mbVPracPick = i => {
-    const g = mb(); if (!g || g.phase !== 'vprac' || !g.vprac || g.vprac.pick != null || !g.vq) return;
-    g.vprac.pick = g.vq.choices[+i];
-    render();                       /* show the choice; the answer stays hidden */
-  };
-  app2.mbVPracSkip = () => { if (mb() && mb().phase === 'vprac') endVprac(); };
-  function endVprac() {
-    const g = mb(); if (!g || !g.vprac) return;
-    const s = g.vprac.forBot, mine = g.vprac.pick;
-    const live = alive();
-    const R = roundAt(g.round, live.length);
-    /* what the child chose, kept to show beside the rival's answer */
-    g.lastVPrac = mine ? { pick: mine, correct: mine === g.vq.answer } : null;
-    g.vprac = null; g.phase = 'vbot'; g.vPick = null;
-    render();
-    after(clamp(s.bot.pace * .7, 800, 2000), () => {
-      const gg = mb(); if (!gg || gg.phase !== 'vbot') return;
-      const ok = botKnows(s.bot, gg.vq.w, R.press);
-      gg.vPick = ok ? gg.vq.answer : shuffle(gg.vq.choices.filter(c => c !== gg.vq.answer))[0];
-      render();
-      after(900, () => verdict(s, ok));
-    });
-  }
-
-  /* the child's answer in a meaning round */
-  app2.mbVocPick = i => {
-    const g = mb(); if (!g || g.phase !== 'vme' || g.vPick != null || !g.vq) return;
-    const me = alive().find(s => s.kind === 'me'); if (!me) return;
-    g.vPick = g.vq.choices[+i];
-    const ok = g.vPick === g.vq.answer;
-    g.phase = 'vmeDone'; g.meOk = ok;
-    try { sfx(ok ? 'right' : 'wrong'); if (ok) burstConfetti(18); } catch (e) {}
-    /* DELIBERATELY no logBand and no markMastered here. Those move spelling
-       progress, and a meaning answered right is not a word spelt right — the
-       same separation the Vocabulary section keeps, and there is a headless test
-       over there that asserts it. */
-    render();
-    after(1100, () => {
-      const gg = mb(); if (!gg) return;
-      /* your shot at the title runs on its own rails, exactly as in mbSpell */
-      if (gg.c2) {
-        announce(ok ? 'Correct — and that is the title.' : 'That is not the meaning.');
-        me.hist.push(ok);
-        after(900, () => champAfter(ok));
-        return;
-      }
-      gg.roundTook++;
-      if (ok) { announce('Correct.'); }
-      else {
-        const out = sitDown(me); gg.roundMissed++;
-        announce(out ? 'That is not the meaning. Thank you, speller.'
-          : 'Not that one — but nobody goes out this round.');
-        /* the championship rule: if your miss leaves one speller standing, they
-           still have to win it on a word of their own */
-        if (out && alive().length === 1 && champTry(me, gg.vq.w)) {
-          me.hist.push(ok); render(); return;
-        }
-      }
-      me.hist.push(ok);
-      gg.turn++; gg.phase = 'call';
-      after(900, nextTurn);
-    });
-  };
-
-  /* ---------------- a rival's word, pronounced ----------------
-     The pronouncer used to only NAME the rival ("Vesper, number four.") and
-     never actually said the word — the child heard who was spelling but never
-     what they were spelling, which is a spelling bee with the one useful part
-     missing. Now the word is spoken the same way it is for the child's own
-     turn, and there is a 30-second window to write it down before the rival
-     spells it: practice, whether or not it is your turn. */
-  function callBotToMic(s, delay) {
-    after(delay, () => {
-      const g = mb(); if (!g || g.view !== 'stage') return;
-      aqWord(g.word.w);
-      startPractice(s);
-    });
-  }
-  function startPractice(s) {
-    const g = mb(); if (!g) return;
-    g.phase = 'practice';
-    g.practice = { typed: '', deadline: Date.now() + 30000, forBot: s };
-    render();
-    practiceTick();
-  }
-  /* Ticks the countdown by writing straight to the DOM, not by calling render():
-     a full re-render every 400ms would rebuild the input the child is typing
-     into and throw away their cursor (and half-typed word) five times over the
-     30 seconds. Only the number moves; the input is left alone. */
-  function practiceTick() {
-    const g = mb(); if (!g || g.phase !== 'practice' || !g.practice) return;
-    const left = g.practice.deadline - Date.now();
-    if (left <= 0) { endPractice(); return; }
-    try { const el = document.getElementById('mb-countdown'); if (el) el.textContent = Math.ceil(left / 1000) + 's'; } catch (e) {}
-    setTimeout(practiceTick, 400);
-  }
-  function endPractice() {
-    const g = mb(); if (!g || !g.practice) return;
-    const s = g.practice.forBot, typed = g.practice.typed;
-    g.lastPractice = typed ? { typed, correct: sameSpelling(typed, g.word.w) } : null;
-    g.practice = null;
-    g.phase = 'bot';
-    botTurn(s);
-  }
-  app2.mbPracType = v => { const g = mb(); if (g && g.practice) g.practice.typed = String(v || ''); };
-  app2.mbPracSkip = () => { if (mb() && mb().practice) endPractice(); };
-
-  function botTurn(s) {
-    const g = mb(); if (!g || g.view !== 'stage') return;
-    if (!g.word || !g.word.w) return finish();
-    const R = roundAt(g.round, alive().length);
-    const ok = botSpells(s.bot, g.word, R.press);
-    const shown = ok ? g.word.w : misspell(g.word.w);
-    g.botOut = ''; g.botOk = ok; g.phase = 'botSpell';
-    g.botLen = shown.length; g.botStep = 0;
-    /* Letters one at a time, because that is how it feels in the hall — but
-       PATCHED IN PLACE, not re-rendered.
-       This used to call render() per letter, which rebuilds the whole view: the
-       podium node is replaced ten to twenty times a second, so its
-       `animation:sb-rise` restarts every time and the box visibly jitters. The
-       announcement line and the practice-feedback line are rebuilt in the same
-       pass, and any change in their height shoves the podium up or down. Writing
-       one text node leaves every other box exactly where it is.
-       render() still runs once at the end, so the correct/wrong colour lands. */
-    let i = 0;
-    const step = () => {
-      const gg = mb(); if (!gg || gg.view !== 'stage' || gg.phase !== 'botSpell') return;
-      gg.botStep = ++i;
-      gg.botOut = shown.slice(0, i).toUpperCase().split('').join(' ');
-      let live = null;
-      try { live = document.getElementById('mb-live'); } catch (e) {}
-      if (live) live.textContent = gg.botOut; else render();
-      if (i < shown.length) setTimeout(step, clamp(s.bot.pace / shown.length, 55, 150));
-      else { render(); setTimeout(() => verdict(s, ok), 460); }
-    };
-    step();
-  }
-
-  function verdict(s, ok) {
-    const g = mb(); if (!g) return;
-    /* the rival's shot at the title runs on its own rails */
-    if (g.c2) {
-      try { sfx(ok ? 'right' : 'wrong'); } catch (e) {}
-      announce(ok ? fill(pick(SAY.botRight, g.seed + g.round * 5), { name: s.bot.name })
-        : fill(pick(SAY.botWrong, g.seed + g.round * 5), { name: s.bot.name, word: g.word.w }));   /* spoken in full: this is the title */
-      s.hist.push(ok); g.phase = 'call';
-      after(800, () => champAfter(ok)); return;
-    }
-    g.roundTook++;
-    /* "The word was {word}" is the right bell for a spelling miss and the wrong
-       one for a meaning miss — the word was on the board the whole time. */
-    const isVoc = g.kind === 'vocab';
-    if (ok) { try { sfx('right'); } catch (e) {}
-      announce(fill(pick(SAY.botRight, g.seed + g.turn * 5), { name: s.bot.name }), 'Correct.');
-    } else {
-      const out = sitDown(s); g.roundMissed++;
-      try { sfx('wrong'); } catch (e) {}
-      announce(isVoc
-        ? (out ? 'No — that is not what it means. Thank you, ' + s.bot.name + '.'
-               : 'Not the meaning — but nobody goes out this round.')
-        : out ? fill(pick(SAY.botWrong, g.seed + g.turn * 5), { name: s.bot.name, word: g.word.w })
-        : fill(pick(SAY.botSafe, g.seed + g.turn * 5), { name: s.bot.name, word: g.word.w }),
-        isVoc ? (out ? 'No.' : 'No — but this round forgives.')
-        : out ? 'No. ' + g.word.w + '.' : 'No — but round one forgives.');
-      /* that miss left one speller standing — championship rules, not a win */
-      if (out && alive().length === 1 && champTry(s, g.word)) {
-        s.hist.push(ok); g.phase = 'call'; return;
-      }
-    }
-    s.hist.push(ok);
-    g.turn++; g.phase = 'call';
-    after(700, nextTurn);
-  }
-
-  /* ---------------- the speller's turn ---------------- */
-  /* "Hear it again" has to know which word is in front of the speller. In the
-     spell-off that is the one the race has reached, not g.word — which is the
-     last word of the previous round and would pronounce the wrong thing. */
-  app2.mbSay = () => {
-    const g = mb(); if (!g) return;
-    let w = g.word;
-    if (g.phase === 'bolt' && g.bolt && g.words && g.words.length) w = g.words[g.bolt.i % g.words.length];
-    else if (g.vq && /^v(me|meDone|prac|bot)$/.test(g.phase)) w = g.vq.w;
-    if (w && w.w) { aqStop(); aqWord(w.w); }   /* a deliberate tap jumps the queue */
-  };
-  app2.mbAsk = k => { const g = mb(); if (!g) return; g.asked = { ...(g.asked || {}), [k]: 1 };
-    const w = g.word || {};
-    const txt = k === 'def' ? (w.d || 'No definition on file for that one.')
-      : k === 'org' ? ('From ' + (w.o || 'an origin not recorded'))
-      : k === 'sent' ? (w.s || 'No sentence on file.')
-      : (w.ps || 'Part of speech not recorded');
-    /* The pronouncer's answers are printed, not spoken — the same rule as the
-       announcer. They already render in .mb-answers directly under the controls,
-       and reading a definition beats hearing the device voice race through it.
-       The word itself is still spoken; that is the one thing a bee is for.
-       The beat is kept so the next turn does not arrive while it is being read. */
-    try { const gg = mb(); if (gg) { gg.spokeAt = Date.now(); gg.spokeMs = Math.max(900, speakMs(txt)); } } catch (e) {}
-    render(); keepCaret(); };
-  /* asking the pronouncer a question re-renders the hall, which throws away the
-     caret. Put it back where it was, or the speller loses their place mid-word. */
-  function keepCaret() {
-    setTimeout(() => {
-      const el = document.getElementById('mb-in'); if (!el) return;
-      const g = mb(); if (!g || g.phase !== 'me') return;
-      el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch (e) {}
-    }, 0);
-  }
-  app2.mbType = v => { const g = mb(); if (g) { g.typed = String(v || ''); } };
-  app2.mbSpell = () => {
-    const g = mb(); if (!g || g.phase !== 'me') return;
-    const me = alive().find(s => s.kind === 'me'); if (!me) return;
-    const ok = sameSpelling(g.typed || '', g.word.w);
-    g.phase = 'meDone'; g.meOk = ok;
-    try { logBand(g.word, ok, 1); } catch (e) {}
-    if (ok) { try { markMastered(nkey(g.word.w)); } catch (e) {} }
-    /* your shot at the title */
-    if (g.c2) {
-      try { sfx(ok ? 'right' : 'wrong'); if (ok) burstConfetti(24); } catch (e) {}
-      announce(fill(pick(ok ? SAY.meRight : SAY.meWrong, g.seed + g.round), { n: me.n, word: g.word.w }));
-      me.hist.push(ok);
-      after(900, () => champAfter(ok));
-      render(); return;
-    }
-    g.roundTook++;
-    if (ok) { try { sfx('right'); burstConfetti(24); } catch (e) {}
-      announce(fill(pick(SAY.meRight, g.seed + g.turn), { n: me.n }));
-    } else {
-      const out = sitDown(me); g.roundMissed++;
-      try { sfx('wrong'); } catch (e) {}
-      announce(fill(pick(out ? SAY.meWrong : SAY.meSafe, g.seed + g.turn), { word: g.word.w }));
-      if (out && alive().length === 1 && champTry(me, g.word)) {
-        me.hist.push(ok); render(); return;
-      }
-    }
-    me.hist.push(ok);
-    g.turn++;
-    after(900, () => { const gg = mb(); if (!gg) return; gg.phase = 'call'; nextTurn(); });
-    render();
-  };
-
-  /* ---------------- the finish ---------------- */
-  function finish() {
-    const g = mb(); if (!g) return;
-    const left = alive();
-    const champ = left[0] || null;
-    const meIn = !!left.find(s => s.kind === 'me');
-    /* placing: everyone still standing is 1st; otherwise you placed at the size
-       of the field when you went out */
-    g.view = 'result'; g.champ = champ; g.meWon = meIn;
-    g.atMic = champ;                 /* the row of chairs marks the champion now */
-    /* placing comes from the order spellers sat down, not from where they stood
-       in the draw: the last one out finished second, the first one out eleventh */
-    const seq = g.outSeq || [];
-    const i = seq.findIndex(s => s.kind === 'me');
-    const place = meIn ? 1 : i < 0 ? 11 : Math.max(2, g.field.length - i);
-    g.place = place;
-    /* coins: reaching the last few is worth something even without the trophy */
-    const pay = meIn ? 250 : place <= 3 ? 120 : place <= 5 ? 70 : place <= 8 ? 35 : 15;
-    try { addCoins(pay); } catch (e) {}
-    g.pay = pay;
-    const p = prog();
-    p.played = (p.played || 0) + 1;
-    p.best = p.best ? Math.min(p.best, place) : place;
-    if (meIn) p.wins = (p.wins || 0) + 1;
-    saveProg(p);
-    if (meIn) { try { burstConfetti(120); sfx('win'); } catch (e) {}
-      announce(pick(SAY.winMe, g.seed));
-    } else { try { sfx('lose'); } catch (e) {}
-      announce(fill(pick(SAY.winBot, g.seed), { name: champ ? champ.bot.name : 'Nobody', age: champ ? champ.bot.age : '' }));
-      after(1200, () => announce(fill(pick(SAY.outMe, g.seed), { place: ordinal(place) })));
-    }
-    render();
-  }
-  const ordinal = n => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
-
-  app2.mbQuit = () => { aqStop(); state.mb = null; state.nav = 'games'; render(); };
-  app2.mbAgain = () => { app2.mbStart(); };
-  app2.mbSetDiff = (k) => { const c = active(); if (!c) return; c.mbDiff = k; try { save(); } catch (e) {} render(); };
-
-  /* ================= rendering ================= */
-  const face = (s, size) => s.kind === 'me'
-    ? (window.SB_AVATAR ? SB_AVATAR(mb().avatar, size) : '')
-    : (window.SB_AVATAR ? SB_AVATAR(s.bot.id, size) : '');
-  const nameOf = s => s.kind === 'me' ? (mb().name || 'You') : s.bot.name;
-
-  function fieldRow() {
-    const g = mb();
-    const now = g.atMic;
-    return `<div class="mb-field">${g.field.map(s => {
-      const on = s === now && g.view === 'stage';
-      return `<span class="mb-chip${s.in ? '' : ' out'}${on ? ' now' : ''}" title="${escA(nameOf(s) + (s.kind === 'bot' ? ' · ' + s.bot.age : '') + (s.in ? '' : ' — out'))}">
-        <span class="mb-face">${face(s, 34)}</span>
-        <b>${esc(nameOf(s))}</b><i>${s.n}</i></span>`;
-    }).join('')}</div>`;
-  }
-
-  function viewLobby() {
-    const p = prog(); const c = active();
-    return `<div class="mb-wrap" style="animation:sb-rise .35s ease both">
-      <div class="mb-top">
-        <button data-act="mbQuit" class="mb-back">← Arcade</button>
-        <span class="mb-title">Mock Spelling Bee</span>
-        ${p.played ? `<span class="mb-rec">${p.wins ? p.wins + (p.wins === 1 ? ' win' : ' wins') + ' · ' : ''}best ${ordinal(p.best || 11)} of 11</span>` : ''}
-      </div>
-      <div class="mb-hero">
-        <span class="mb-hero-art">${window.SB_AVATAR ? SB_AVATAR(c.avatar || 'bizzy', 96) : ''}</span>
-        <span>
-          <span class="mb-kick">Eleven spellers · one microphone</span>
-          <h2>Ten rivals, and a number in a hat</h2>
-          <p>You draw a number and take your turn in that order. It runs the way the national
-             bee runs — three parts, over and over, and it gets harder every time round.</p>
-          <div class="mb-format">
-            ${[['Spell', 'One word each, out loud. Miss it and you sit down.'],
-               ['Meaning', 'Four definitions, one right. Knowing how to spell it is not the same as knowing what it is.'],
-               ['Spell-off', 'Ninety seconds, everybody at once. The lowest score goes out.']]
-              .map(([t, d], i) => `<div class="mb-fstep"><span class="mb-fnum">${i + 1}</span>
-                <span><b>${t}</b>${esc(d)}</span></div>`).join('')}
-          </div>
-          <p class="mb-stages">Preliminaries &rarr; Quarterfinals &rarr; Semifinals &rarr; Finals.
-             The last speller standing takes it.</p>
-          <div class="mb-diffrow"><span class="mb-difflbl">Word hardness</span>
-            <div class="mb-diff" role="group" aria-label="Word hardness">${
-              [['auto','Bee ramp'],['easy','Easy'],['medium','Medium'],['hard','Hard'],['champ','Champ']]
-              .map(([k,l])=>`<button data-act="mbSetDiff" data-arg="${k}" class="${((c.mbDiff||'auto')===k)?'on':''}">${l}</button>`).join('')}</div></div>
-          <button data-act="mbStart" class="mb-go">${iconSVG('crown', 17)} Take the stage</button>
-        </span>
-      </div>
-      <div class="mb-sech">The field</div>
-      <div class="mb-cards">${BOTS.map(b => `<div class="mb-card">
-        <span class="mb-card-face">${window.SB_AVATAR ? SB_AVATAR(b.id, 54) : ''}</span>
-        <span class="mb-card-in">
-          <b>${esc(b.name)}<i>${b.age}</i></b>
-          <span class="mb-note">${esc(b.note)}</span>
-          <span class="mb-bars">
-            <span title="Skill — spelling">${bar('skill', b.skill)}</span>
-            <span title="Vocab — how well they know what a word MEANS, which is not the same thing">${bar('vocab', b.voc == null ? b.skill : b.voc)}</span>
-            <span title="Nerve — how little the late rounds move them">${bar('nerve', b.nerve)}</span>
-          </span>
-          <!-- the vocab tell earns its place on the card: it is the only thing that
-               tells a reader why Theo is dangerous in a round Dax will lose -->
-          ${b.vtell ? `<span class="mb-vnote">Meanings: ${esc(b.vtell)}</span>` : ''}
-        </span></div>`).join('')}</div>
-    </div>`;
-  }
-  const bar = (label, v) => `<span class="mb-bar"><i>${label}</i><b><s style="width:${Math.round(v * 100)}%"></s></b></span>`;
-
-  /* The write-along window: a rival's word has just been said aloud, and the
-     child has 30 seconds to write it down before the rival spells it — good
-     practice whether or not it is their turn. Skippable with Enter or the
-     button, because a hall where every rival takes 30 forced seconds is not
-     a game anyone finishes. */
-  /* ---- the meaning round, the child's turn ----
-     Four choices, one shot. The word is shown as well as spoken: this round is
-     about what it means, so hiding the spelling would be testing the wrong
-     thing — and the child has just heard it pronounced. */
-  function vocMeUI() {
-    const g = mb(); const q = g.vq; if (!q) return '';
-    const done = g.phase === 'vmeDone';
-    return `<div class="mb-mic me${done ? (g.meOk ? ' ok' : ' no') : ''}">
-      <span class="mb-mic-face">${window.SB_AVATAR ? SB_AVATAR(g.avatar, 74) : ''}</span>
-      <div class="mb-mic-in">
-        <span class="mb-mic-name">${esc(g.name)} · number ${g.myN}</span>
-        <div class="mb-vword">${esc(q.w.w)}
-          <button data-act="mbSay" class="mb-hear mb-vhear">${iconSVG('volume', 16)} Hear it</button></div>
-        <div class="mb-vq">What does it mean?</div>
-        <div class="mb-vopts">
-          ${q.choices.map((c, i) => {
-            const chosen = done && g.vPick === c, right = done && c === q.answer;
-            return `<button class="mb-vopt${right ? ' right' : chosen ? ' wrong' : ''}"
-              ${done ? '' : `data-act="mbVocPick" data-arg="${i}"`}>
-              <span class="mb-vletter">${String.fromCharCode(65 + i)}</span>
-              <span>${esc(c)}</span></button>`;
-          }).join('')}
+(function(){"use strict";const f=app,ra="sb_mockbee",Re=480*1e3,it=3e4,In=45e3,rt=3e3,It="app-art/sgw-stage.webp",Ne=[{id:"pixel",alt:"germy",lvl:.18,name:"Pip",age:8,skill:.52,nerve:.74,voc:.4,vtell:"spells at a sprint and has never once asked what it means",spec:null,pace:620,note:"Eight, and spells at a sprint. Brilliant or gone.",vary:.22,tell:"starts before the pronouncer finishes"},{id:"koi",alt:"luna",lvl:.24,name:"Nova",age:9,skill:.58,nerve:.7,voc:.56,vtell:"reads more than she lets on",spec:/old english|germanic/i,pace:1150,note:"Steady. Short words are hers and she knows it.",vary:.08,tell:"says the word twice, always"},{id:"beaker",alt:"atom",lvl:.32,name:"Rafi",age:10,skill:.63,nerve:.58,voc:.74,vtell:"takes the Latin root apart, so the meaning falls out of it",spec:/latin/i,pace:1300,note:"Takes every Latin root apart before he writes it.",vary:.1,tell:"traces the letters on his palm"},{id:"snowfox",alt:"wisp",lvl:.38,name:"Suki",age:11,skill:.66,nerve:.93,voc:.62,vtell:"steady here too",spec:null,pace:1400,note:"Unshakeable. The lights do nothing to her.",vary:.07,tell:"breathes out, then spells"},{id:"comet",alt:"rocket",lvl:.42,name:"Dax",age:11,skill:.71,nerve:.34,voc:.5,vtell:"can spell words he could not tell you the meaning of",spec:null,pace:700,note:"Fastest here in round one. Watch him late on.",vary:.16,tell:"rocks on his heels"},{id:"astro",alt:"saturn",lvl:.44,name:"Mira",age:12,skill:.7,nerve:.66,voc:.79,vtell:"Greek gives her the meaning before the spelling",spec:/greek/i,pace:1250,note:"Greek is her language. Ask her for the origin and smile.",vary:.09,tell:"asks for the language of origin every time"},{id:"scopey",alt:"robo",lvl:.43,name:"Theo",age:12,skill:.69,nerve:.8,voc:.85,vtell:"asks for the definition every time — and remembers it",spec:null,pace:2100,note:"Asks every question. Every word. No exceptions.",vary:.06,tell:"asks every question, every single word"},{id:"melody",alt:"fae",lvl:.52,name:"Ines",age:13,skill:.74,nerve:.72,voc:.71,vtell:"French roots, French meanings",spec:/french/i,pace:1200,note:"French endings hold no silence she has not heard.",vary:.08,tell:"mouths the word in French first"},{id:"samurai",alt:"ninja",lvl:.62,name:"Kwame",age:14,skill:.8,nerve:.78,voc:.81,vtell:"no weakness here either",spec:/latin|greek/i,pace:1100,note:"No weakness anybody has found yet.",vary:.06,tell:"hands behind his back, dead still"},{id:"goldlegend",alt:"crystal",lvl:.72,name:"Vesper",age:15,skill:.87,nerve:.95,voc:.88,vtell:"knows the list the way other people know a song",spec:null,pace:900,note:"Won this last year. Has not looked at anyone since.",vary:.05,tell:"does not ask for anything"}];function Et(){try{const e=state.mb;return e&&e.avatar||(active()||{}).avatar||"bizzy"}catch{return"bizzy"}}function Y(e,t){return e&&e.id===(t||Et())?e.alt:e&&e.id}const V=e=>Ne.find(t=>t.id===e),W={"6-7":{label:"6–7",rivals:4,rounds:3,win:12e3,ids:["pixel","koi","beaker","snowfox"]},"8-10":{label:"8–10",rivals:6,rounds:4,win:1e4,ids:["pixel","koi","beaker","snowfox","comet","astro"]},"11-15":{label:"11–15",rivals:8,rounds:5,win:7e3,ids:["beaker","snowfox","comet","astro","scopey","melody","samurai","goldlegend"]}},Vt=[["6-7","6–7"],["8-10","8–10"],["11-15","11–15"],["adult","Grown-up"]],En=3;function Z(e){e=e||(typeof active=="function"?active():null);const t=e&&e.ageBand;if(t==="5-7")return"6-7";if(t==="8-10")return"8-10";if(t==="11-13"||t==="14-18")return"11-15";const n=+(e&&e.age)||9;return n<=7?"6-7":n<=10?"8-10":"11-15"}const Le=["bee","champ","family"],P={meadow:{n:1,venue:"the Hive Gates",head:["pixel","koi"],letter:"koi",seats:{pixel:2,koi:3}},library:{n:2,venue:"the Grand Archive",head:["scopey"],letter:"scopey"},forum:{n:3,venue:"the Colosseum",head:["beaker"],letter:"beaker",seats:{beaker:4}},storm:{n:4,venue:"the Eye of the Storm",head:["astro"],letter:"astro",seats:{astro:1}},roots:{n:5,venue:"the Root Throne",head:["samurai"],letter:"samurai",seats:{samurai:1},beside:"samurai"},strait:{n:6,venue:"the Far Shore",head:["melody"],also:["samurai"],letter:"melody"},junkyard:{n:7,venue:"the Trickster’s Gate",head:["snowfox"],letter:"snowfox"},sprints:{n:8,venue:"the Finish Arch",head:["comet"],letter:"comet"},stage:{n:9,venue:"the Grand Marquee",head:["goldlegend"],also:["comet"],letter:"goldlegend",seats:{goldlegend:1}}},ca=Object.keys(P),ct={"6-7":["pixel","koi","beaker","snowfox"],"8-10":["pixel","koi","beaker","snowfox","comet","astro"],"11-15":["beaker","snowfox","comet","astro","scopey","melody","samurai"]},Vn={"6-7":{2:["scopey"],4:["astro"],5:["samurai"],6:["melody","samurai"],8:["comet"],9:["comet","goldlegend"]},"8-10":{2:["scopey"],5:["samurai"],6:["melody","samurai"],9:["goldlegend"]},"11-15":{1:["pixel","koi"],9:["goldlegend"]}},ie={};Object.keys(ct).forEach(e=>{ie[e]={};for(let t=1;t<=9;t++)ie[e][t]=ct[e].concat(((Vn[e]||{})[t]||[]).filter(n=>ct[e].indexOf(n)<0))});const Ie={"8-10":["koi","beaker","astro","snowfox"],"11-15":["melody","samurai","scopey","goldlegend"]},ye=[{call:"Greek","8-10":"astro","11-15":"samurai"},{call:"Latin","8-10":"beaker","11-15":"samurai"},{call:"French","8-10":"you","11-15":"melody"},{call:"Old English","8-10":"koi","11-15":"you"},{call:"Nobody's heard it","8-10":"snowfox","11-15":"goldlegend"},{call:"Needs questions","8-10":null,"11-15":"scopey"},{call:"Steady beat","8-10":"you","11-15":"you"}],ke=[{id:"sloane",name:"Sloane",age:14,face:"swan",alt:"fanfold",skill:.92,tell:"never smiles, never asks a question twice"},{id:"ash",name:"Ash Lindqvist",age:12,face:"cranefold",alt:"boatfold",skill:.86,tell:"spell as a pair, one letter each"},{id:"aria",name:"Aria Lindqvist",age:12,face:"goldencrane",alt:"hopfold",skill:.86,tell:"spell as a pair, one letter each"},{id:"arjun",name:"Arjun",age:13,face:"paperplane",alt:"breeze",skill:.88,tell:"names the origin before the pronouncer finishes"},{id:"mei",name:"Mei",age:10,face:"flutterfold",alt:"wish",skill:.82,tell:"writes every word in the air first"}],Dt=[["sloane"],["ash","aria"],["arjun"],["mei"]],Dn=e=>ke.find(t=>t.id===e),Ee=e=>e.face===Et()?e.alt:e.face,ge=["easy","medium","hard","champ"];function lt(){try{if(window.SB_LEVEL&&typeof SB_LEVEL.get=="function")return SB_LEVEL.get("mockbee")||"auto"}catch{}try{return active()&&active().mbDiff||"auto"}catch{return"auto"}}const Pt=(e,t)=>ge.indexOf(e)>=0?e:t==="6-7"?"easy":t==="8-10"?"medium":"hard",me={auto:"Auto",easy:"Easy",medium:"Medium",hard:"Hard",champ:"Champ"};function Ve(e){let t=e>>>0;return()=>{t=t+1831565813|0;let n=Math.imul(t^t>>>15,1|t);return n=n+Math.imul(n^n>>>7,61|n)^n,((n^n>>>14)>>>0)/4294967296}}let Pn=Ve(20261004);const U=()=>{const e=state.mb;return e&&typeof e.rnd=="function"?e.rnd():Pn()},J=(e,t)=>{t=t||U;for(let n=e.length-1;n>0;n--){const s=Math.floor(t()*(n+1)),a=e[n];e[n]=e[s],e[s]=a}return e},_=(e,t,n)=>Math.max(t,Math.min(n,e)),_n=["Preliminaries","Quarterfinals","Semifinals","Finals"],qn=["The preliminaries decide who is still here at the end.","Quarterfinals. The list gets longer and the room gets quieter.","Semifinals. Everything from here is a word that has ended somebody’s bee.","The finals. Championship words, and one microphone left."],_t=["One","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten"];function dt(e){return e&&e.mode==="family"?En:(W[e&&e.band||"8-10"]||W["8-10"]).rounds}function Fn(e){return e<=3?["written","vocab","spell"]:e===4?["written","vocab","spell","lightning"]:["written","vocab","spell","spell","lightning"]}function O(e,t){t=t||state.mb||{};const n=dt(t),s=e>=n,a=t.mode==="champ"&&!s?Fn(n)[e]:"spell",o=n>1?Math.min(1,e/(n-1)):1,i=Math.min(3,Math.round(o*3)),r=s?e-n:-1,c=s?"Sudden death":a==="written"?"Written round":a==="vocab"?"Vocabulary":a==="lightning"?"Lightning round":_n[i]+" · Round "+(_t[e]||e+1),u=a==="written"?"a list, written down":a==="vocab"?"word meanings":a==="lightning"?"the spell-off":s?"the next miss ends it":"oral spelling",d=e===0&&a==="spell",h=d?"Everybody gets one, and nobody goes out. Find your feet.":s?r===0?"Sudden death. The championship rule is suspended — the next miss ends this bee.":"Sudden death, and the words keep climbing.":a==="written"?"A written list first. The lowest scores sit down.":a==="vocab"?"Now the meanings. Four choices, one right, and no second guess.":a==="lightning"?"One minute. Spell as many as you can. The lowest score goes out.":qn[i];return{n:e,kind:a,sub:u,name:c,stageI:s?3:i,sudden:s?1:0,sdN:r,safe:d?1:0,press:s?1:o,tier:e===0?-1:e>=n-1?1:0,line:h,K:n}}const w={open:["Ladies and gentlemen — eleven spellers, one microphone. Only one of you walks out with it.","The lights are up. Somewhere in this room is a champion who does not know it yet."],draw:["You have drawn number {n}. Remember it — it is your place in every round tonight.","Number {n}. That is where you stand, and that is when you spell."],roundIn:["{round}. {line}","{round} — {sub}. {line}"],callMe:["Speller number {n}. Your word, please.","Number {n} — this one is yours."],callBot:["{name} — {age}, and {tell}.","{name}, number {n}, to the microphone."],callVocMe:["Speller number {n}. Not the spelling this time — the meaning.","Number {n}. Four meanings on the board. One of them is yours."],callVocBot:["{name}, for the meaning.","{name} — {vtell}."],boltIn:["Ninety seconds on the clock. Spell everything you can.","This is the spell-off. No turns, no order — just the clock."],boltEnd:["Time. Pencils down.","Time is called."],botRight:["Correct.","Clean. Not a hesitation in it."],botWrong:["No. The word was {word}.","That is incorrect. The bell, please."],meRight:["Correct! You are still in.","Right — one more round survived."],meWrong:["No — I am sorry. The word was {word}.","That is not it. {word}. Take a seat, and take it proudly."],botSafe:["Not quite — but this is the warm-up, and the warm-up forgives.","Incorrect, and it costs nothing tonight. Not yet."],meSafe:["Not quite. The word was {word} — but the warm-up forgives. You are still in.","No. {word}. Round one takes nobody, so shake it off and stay standing."],thin:["Five left.","We are down to four.","Three spellers. Three.","And then there were two. Championship rules from here."],finalTwo:["Championship rules now. Miss, and your rival can end this with two correct words.","Two left. From here, one miss can lose it — if the other takes that word and the next."],c2First:["{name} — the missed word first. Then one more, and this bee is over.","{name}, take the word that was just missed."],c2Champ:["{name} — the championship word, please.","{name}: get this one, and you are the champion."],c2Miss:["No — that hands the bee back. {back} still in it. We go again.","Incorrect, and the bee is not over. {back} back on their feet."],winMe:["THAT IS IT! Ladies and gentlemen — your champion!","That is the championship word, spelled correctly. It is over!"],winBot:["{name} is your champion.","{name} spells the championship word. It is over."],outMe:["You finish {place}. Out of {count} — that is a real result.","{place} place. The hall applauds; they know how far that is."],allMiss:["Nobody spelled it. Under the rules, everybody stays. We go again.","A clean sweep of misses — so nobody goes out. Back to the top of the order."]},C=(e,t)=>String(e).replace(/\{(\w+)\}/g,(n,s)=>t&&t[s]!=null?t[s]:n),ut=new Map;let mt=null;const k=(e,t)=>{const n=Math.abs(t|0)%e.length;if(!ut.size)try{Object.keys(w).forEach(a=>ut.set(w[a],a))}catch{}const s=ut.get(e);return mt=s?{pool:s,i:n,raw:e[n]}:null,e[n]},l=()=>state.mb;function $e(){try{return SB_STORE.getJSON("mockbee",{})||{}}catch{return{}}}function Gn(e){try{SB_STORE.setJSON("mockbee",e)}catch{}}const I=e=>!!e&&(e.kind==="me"||e.kind==="player"),T=e=>!!e&&(e.kind==="me"||e.kind==="player"&&e.profile),g=()=>(l()&&l().field||[]).filter(e=>e.in),re=()=>g().some(T);function pt(e){if(!e)return .5;if(typeof e._h=="number")return e._h;const t=_(e.y||3,1,9);return _((t-1)/8*.82+_(((e.w||"").length-6)/12,0,1)*.18,0,1)}const Se=e=>!!e&&(typeof e._h=="number"?e._h>=.78:(e.y||0)>=8);function qt(e,t,n){n=n||{};const s=.8+(e.skill-.52)*.4,a=e.spec&&e.spec.test(t&&t.o||"")?.05:0,o=l(),i=o&&typeof o.mid=="number"?o.mid:pt(t),r=-(pt(t)-i)*.5,c=-(n.press||0)*(1-e.nerve)*.35,u=-.045*Math.min(n.n||0,6),d=n.sdN>=0?-.14*(n.sdN+1):0,h=(U()-.5)*e.vary*2;return U()<_(s+a+r+c+u+d+h,.04,.97)}const jn=[[/([bcdfglmnprst])\1/,e=>e[0]],[/ie/,"ei"],[/ei/,"ie"],[/ance$/,"ence"],[/ence$/,"ance"],[/ible$/,"able"],[/able$/,"ible"],[/ph/,"f"],[/ough/,"uff"],[/([aeiou])r([aeiou])/,"$1rr$2"],[/^(k)(n)/,"$2"],[/^(w)(r)/,"$2"],[/e$/,""],[/([^aeiou])y$/,"$1ie"],[/tion$/,"sion"],[/sion$/,"tion"],[/c([ei])/,"s$1"],[/s([ei])/,"c$1"]];function ht(e){const t=String(e||""),n=jn.filter(([a])=>a.test(t));if(n.length){const[a,o]=n[Math.floor(U()*n.length)],i=t.replace(a,o);if(i&&i.toLowerCase()!==t.toLowerCase())return i}const s=t.slice(1,-1).search(/[aeiou]/);return s>=0?t.slice(0,s+1)+t.slice(s+2):t+"e"}const Ft={"6-7":"easy","8-10":"medium","11-15":"hard",adult:"champ"};function H(e,t){try{if(typeof window.nextWords=="function")return window.nextWords(active(),e,t)||[]}catch{}try{return(typeof gameWordsD=="function"?gameWordsD():[]).filter(n=>!t.filter||t.filter(n))}catch{return[]}}function G(e,t,n){return R(l())?ls(e,t):Gt(e,t,n)}function Gt(e,t,n,s){const a=l(),o=[],i=a.used||(a.used=new Set),r=a.mode==="champ",c=(m,v)=>{for(const A of m||[]){if(o.length>=e)break;if(!A||!A.w||!A.d||!/^[a-z][a-z-]{2,}$/i.test(A.w)||s&&!s(A))continue;const y=nkey(A.w);i.has(y)&&!v||o.some(N=>nkey(N.w)===y)||(i.add(y),o.push(A))}},u=a.mode==="family"&&n&&!n.profile,d=r?"champ":u?Ft[n.band]||"medium":a.mode==="family"&&n&&Ft[n.band]||a.lvl,h=r||t.sdN>=0?1:t.tier||0,$=r&&t.kind!=="vocab"?Se:r?null:m=>!Se(m),x={purpose:"contest",key:"mockbee",level:d,tier:h,needDef:!0,filter:$||void 0};return c(H(e+6,x)),o.length<e&&c(H(e+6,{...x,tier:0})),o.length<e&&c(H(e+6,{purpose:"contest",key:"mockbee",level:d,needDef:!0,filter:$||void 0}),!0),o.length<e&&c(H(e+6,{purpose:"contest",needDef:!0}),!0),o}let xe=null;function jt(){if(xe)return xe;const e=[],t=s=>{for(const a of s||[])a&&a.w&&String(a.d||"").trim().length>8&&e.push(a)};try{t((window.SB_VOCAB26||{}).words)}catch{}try{t(gameWordsD({needDef:!0}))}catch{}const n=new Set;xe=[];for(const s of e){const a=nkey(s.w);n.has(a)||(n.add(a),xe.push(s))}return xe}const Te=92;function Wt(e){let t=String(e||"").trim().replace(/\s+/g," ");const n=t.replace(/\s*\([^)]*\)/g," ").replace(/\s+/g," ").trim();n.length>=12&&(t=n),t=t.replace(/[.;,]+$/,"");const s=t.search(/\.\s+[A-Z]/);if(s>24&&(t=t.slice(0,s)),t.length>Te){const a=t.slice(0,Te).lastIndexOf(";"),o=t.slice(0,Te).lastIndexOf(","),i=a>34?a:o>40?o:-1;if(i>0)t=t.slice(0,i);else{const r=t.lastIndexOf(" ",Te);t=t.slice(0,r>30?r:Te).replace(/[,;]$/,"")+"…"}}return t=t.replace(/[.;,]+$/,""),t.charAt(0).toUpperCase()+t.slice(1)}function ft(e){const t=jt(),n=(s,a)=>{const o=Wt(s);if(!o)return null;const i=a.map(Wt).filter(r=>r&&r.toLowerCase()!==o.toLowerCase()).filter((r,c,u)=>u.indexOf(r)===c).sort((r,c)=>Math.abs(r.length-o.length)-Math.abs(c.length-o.length));return i.length<3?null:{w:e,answer:o,choices:J([o].concat(J(i.slice(0,6)).slice(0,3)))}};if(t.length>=8){const s=e.y||3;let a=t.filter(i=>nkey(i.w)!==nkey(e.w)&&Math.abs((i.y||3)-s)<=1);a.length<6&&(a=t.filter(i=>nkey(i.w)!==nkey(e.w)));const o=n(e.d,J(a.slice()).slice(0,40).map(i=>i.d));if(o)return o}try{const s=vocBuildCheck([e]);if(s&&s[0])return n(s[0].answer,s[0].choices.filter(a=>a!==s[0].answer))}catch{}return null}function Wn(e,t){const n=G(t*3,e).filter(a=>String(a.d||"").trim().length>8),s=[];for(const a of n){const o=ft(a);if(o&&s.push(o),s.length>=t)break}if(s.length<t)for(const a of J(jt().slice())){if(s.some(i=>nkey(i.w.w)===nkey(a.w)))continue;const o=ft(a);if(o&&s.push(o),s.length>=t)break}return s}function Ut(e,t,n){let s=e.voc==null?e.skill:e.voc;return e.spec&&e.spec.test(String(t&&t.o||"")+" "+String(t&&t.r||""))&&(s+=.1),s-=(1-e.nerve)*.12*(n&&n.press||0),s+=.1,s+=(U()-.5)*(e.vary||.1)*1.4,U()<_(s,.05,.97)}const De=e=>e&&e.speed||1;function b(e,t){const n=l(),s=n&&n.spokeAt?Math.max(0,n.spokeAt+n.spokeMs-Date.now()):0;return setTimeout(()=>{l()===n&&state.nav==="mockbee"&&t()},Math.max(e,s)/De(n))}const Pe=e=>Date.now()-(e&&e.t0||Date.now()),zt=e=>Pe(e)>Re*.6;function Un(e){const t=String(e||"").trim().split(/\s+/).filter(Boolean).length;let n=1;try{n=state.voiceRate||1}catch{}return Math.min(8e3,320+t*330/n)}const L={q:[],busy:!1,token:0,cur:null};function F(){L.token++,L.q.length=0,L.busy=!1;try{L.cur&&L.cur.pause&&L.cur.pause()}catch{}L.cur=null;try{window.speechSynthesis&&window.speechSynthesis.cancel()}catch{}}function ee(e){L.q.push(e),Yt()}function Yt(){if(state.nav!=="mockbee"){(L.q.length||L.busy)&&F();return}if(L.busy)return;const e=L.q.shift();if(!e)return;L.busy=!0;const t=L.token;let n=!1;const s=()=>{n||(n=!0,t===L.token&&(L.cur=null,L.busy=!1,setTimeout(Yt,e.gap==null?140:e.gap)))},a=()=>{if(e.miss)try{e.miss()}catch{}s()};try{if(e.kind==="cb"){try{e.fn()}catch{}return s()}if(e.kind==="tts"){if(!window.speechSynthesis)return s();window.speechSynthesis.cancel();const o=new SpeechSynthesisUtterance(e.text);o.rate=(e.rate||.95)*(Number(state.voiceRate)||1),o.onend=s,o.onerror=s,window.speechSynthesis.speak(o);const i=Math.max(1,(String(e.text).match(/[aeiouy]+/gi)||[1]).length);setTimeout(s,Math.min(2600,420+i*320))}else{const o=new Audio(e.src);L.cur=o,o.onended=s,o.onerror=a,o.play().catch(a),setTimeout(s,e.max||9e3)}}catch{s()}}function B(e){const t=String(e||"").trim();if(!t)return;let n=null;try{n=wordClip(t)}catch{}ee(n?{kind:"clip",src:n,gap:220}:{kind:"tts",text:t,gap:220})}const Ht=new Set,Kt=new Set("allMiss-0 allMiss-1 boltEnd-0 boltEnd-1 boltIn-0 boltIn-1 botRight-0 botRight-1 botSafe-0 botSafe-1 botWrong-0 botWrong-1 c2Champ-0 c2Champ-1 c2First-0 c2First-1 callVocBot-0 finalTwo-0 finalTwo-1 meRight-0 meRight-1 meWrong-0 open-0 open-1 outMe-1 thin-0 thin-1 thin-2 thin-3 winBot-0 winBot-1 winMe-0 winMe-1".split(" "));function zn(e){if(!e||!e.pool)return;const t=l();if(t&&t.speed>1)return;const n=e.pool+"-"+e.i;!Kt.has(n)||Ht.has(n)||ee({kind:"clip",src:"voice/ann/"+n+".mp3",gap:160,miss:()=>Ht.add(n)})}function _e(e,t){const n=String(e||"").trim();n&&ee({kind:"tts",text:n,gap:170}),t&&ee({kind:"cb",fn:t,gap:0})}function p(e,t){const n=l();if(!n)return;const s=t===void 0?e:t;n.announce=e,n.spokeAt=Date.now(),n.spokeMs=s?Math.max(900,Un(s)):0;const a=mt;if(mt=null,zn(a),a&&/\{word\}\s*\.?\s*$/.test(a.raw||"")){const o=n.word&&n.word.w;o&&n.speed===1&&B(o)}render()}function pe(e){const t=l();return O(t.round).safe?!1:(e.in=!1,t.outSeq=(t.outSeq||[]).concat([e]),t.roundOut=(t.roundOut||[]).concat([e]),!0)}function bt(e,t){const n=l();if(O(n.round).sudden)return!1;const s=n.field.find(o=>o.in&&o!==e);if(!s||!t||!t.w)return!1;const a=G(1,O(n.round),s)[0]||t;return n.c2={rival:s,misser:e,words:[t,a],step:0},b(900,Qt),!0}function Qt(){const e=l();if(!e||e.view!=="stage"||!e.c2)return;const t=e.c2,n=t.rival;if(e.word=t.words[t.step],!e.word||!e.word.w)return e.c2=null,q();if(e.typed="",e.asked={},e.atMic=n,e.lastPractice=null,e.turnAsks=[],e.botAsk=null,e.botAskFor=null,p(C(k(t.step===0?w.c2First:w.c2Champ,e.seed+t.step*3),{name:M(n)})),I(n))return yt(n,!0);e.phase="bot",e.botOut="",nn(n,_(n.bot.pace*.5,600,1200))}function vt(e){const t=l(),n=t.c2;if(n){if(!e){t.c2=null;const s=n.misser;s.in=!0,t.outSeq=(t.outSeq||[]).filter(a=>a!==s),p(C(k(w.c2Miss,t.seed+t.round),{back:T(s)&&t.mode!=="family"?"You are":M(s)+" is"})),T(s)&&(t.outAsk=!1,t.speed=1),t.round++,t.redo=0,b(1200,z);return}if(n.step===0){n.step=1,b(800,Qt);return}t.c2=null,b(800,q)}}let qe=null;function he(){const e=active()||{};return qe||(qe=[{profile:!0,band:Z(e)},{name:"",band:"adult"}]),qe[0].profile=!0,qe}f.mbOpen=e=>{F(),Be(state.mb);const t=e&&typeof e=="object",n=Le.indexOf(e)>=0?e:!t&&state.mb&&Le.indexOf(state.mb.mode)>=0?state.mb.mode:"bee";state.nav="mockbee",state.screen="app",t&&e.team?Ss(e):t&&(P[e.venue]||P[e.act])?rs(e):state.mb={view:n==="family"?"family":"lobby",mode:n,field:null,round:0};try{window.SB_LAZY&&(SB_LAZY.need("arcade",()=>{state.nav==="mockbee"&&state.mb&&render()}),SB_LAZY.need(["sents","sounds","coachRules","vocab26"],()=>{state.nav==="mockbee"&&state.mb&&state.mb.view!=="stage"&&render()}))}catch{}try{window.scrollTo(0,0)}catch{}render()},f.mbMode=e=>{const t=l();!t||t.view==="stage"||Le.indexOf(e)<0||(t.mode=e,t.view=e==="family"?"family":"lobby",render())},f.mbFamAdd=()=>{const e=he();e.length<4&&e.push({name:"",band:"adult"}),render()},f.mbFamDel=e=>{const t=he();e=+e,e>0&&e<t.length&&t.length>2&&t.splice(e,1),render()},f.mbFamName=e=>{const t=String(e||""),n=t.indexOf("|"),s=+t.slice(0,n),a=he();a[s]&&!a[s].profile&&(a[s].name=t.slice(n+1).slice(0,18))},f.mbFamBand=e=>{const[t,n]=String(e||"").split("|"),s=he();s[+t]&&Vt.some(a=>a[0]===n)&&(s[+t].band=n),render()},f.mbStart=()=>{F(),Be(state.mb);const e=active(),t=l();if(t&&t.mode==="venue"&&t.circ)return cs(t);if(t&&t.mode==="team"&&t.circ)return Ts(t);const n=t&&Le.indexOf(t.mode)>=0?t.mode:"bee",s=Z(e),a=Date.now(),o=((a/1e3|0)^a%1e3*2654435761)>>>0,i={view:"stage",mode:n,band:s,lvl:lt(),seed:o,rnd:Ve(o),t0:a,speed:1,field:null,round:0,turn:0,phase:"roundIn",word:null,typed:"",asked:{},announce:"",place:0,bonus:0,mine:[],log:[],avatar:e&&e.avatar||"bizzy",name:e&&e.name||"You"};let r;n==="family"?r=he().slice(0,4).map((u,d)=>({kind:"player",profile:!!u.profile,band:u.band||"adult",name:u.profile?i.name:String(u.name||"").trim()||"Player "+(d+1),pid:d})):r=(W[s]||W["8-10"]).ids.map(u=>({kind:"bot",bot:V(u)})).concat([{kind:"me"}]),J(r,i.rnd),r.forEach((c,u)=>{c.n=u+1,c.in=!0,c.hist=[]}),i.field=r,i.myN=(r.find(T)||{}).n||1,state.mb=i,p(k(w.open,1)),b(1400,()=>{p(n==="family"?"Family Bee night. "+r.length+" spellers, one device — pass it to whoever is called.":C(k(w.draw,i.seed+1),{n:i.myN})),z()}),render()};function z(){const e=l();if(!e||e.view!=="stage")return;const t=g();if(Pe(e)>=Re-2e4&&t.length>1)return St();const n=O(e.round);if(e.turn=0,e.roundMissed=0,e.roundTook=0,e.roundOut=[],e.kind=n.kind,e.roster=t.slice(),wn(e),n.kind==="lightning"){if(t.length<=2)return e.round++,z();if(e.words=G(40,n),e.mid=wt(e.words),e.phase="boltIn",p(C(k(w.roundIn,e.seed+e.round*7),{round:n.name,sub:n.sub,line:n.line})),!re()){b(900,ze);return}b(1400,as);return}if(n.kind==="written"){e.words=G($t,n),e.mid=wt(e.words),e.phase="writtenIn",p(C(k(w.roundIn,e.seed+e.round*7),{round:n.name,sub:n.sub,line:n.line})),b(1400,es);return}if(n.kind==="vocab"){if(e.vqs=Wn(n,t.length+2),!e.vqs.length)return e.round++,b(200,z);e.words=e.vqs.map(s=>s.w)}else e.mode==="family"?e.words=e.roster.map(s=>G(1,n,s)[0]).concat(G(2,n,e.roster[0])):e.words=G(t.length+2,n);e.mid=wt(e.words),e.phase="call",p(C(k(w.roundIn,e.seed+e.round*7),{round:n.name,sub:n.sub,line:n.line})),t.length===2&&!e.saidFinal&&!n.sudden&&(e.saidFinal=!0,b(600,()=>p(k(w.finalTwo,e.seed)))),b(900,Ae)}const wt=e=>{const t=(e||[]).filter(Boolean);return t.length?t.reduce((n,s)=>n+pt(s),0)/t.length:.5};function Ae(){const e=l();if(!e||e.view!=="stage"||e.outAsk)return;const t=g();if(!t.length)return q();for(;e.turn<e.roster.length&&!e.roster[e.turn].in;)e.turn++;if(e.turn>=e.roster.length)return Yn();const n=e.roster[e.turn];if(t.length>1&&!e.c2&&Pe(e)+(I(n)?Fe()+6e3:9e3)/De(e)>Re)return St();const s=O(e.round);if(e.atMic=n,e.typed="",e.asked={},e.lastPractice=null,e.turnAsks=[],e.botAsk=null,e.botAskFor=null,s.kind==="vocab")return ns(n,s);if(e.word=e.words&&e.words.length?e.words[e.turn%e.words.length]:null,R(e)&&!I(n)){const o=ds(e,n);o&&(e.word=o)}if(!e.word||!e.word.w)return q();try{T(n)&&logGameWord(nkey(e.word.w))}catch{}if(I(n))return yt(n);if(e.phase="bot",e.botOut="",e.speed>1){p(n.bot.name+", number "+n.n+".","Go."),B(e.word.w),b(500,()=>le(n));return}const a=R(e)===9&&e.cs.vesperAsked&&D(n,"goldlegend")?w.callBot[1]:k(w.callBot,e.seed+e.turn*3+e.round);if(R(e)===9&&D(n,"goldlegend")&&S(e,"vesperCalled",{tell:a.indexOf("{tell}")>=0,asked:!!e.cs.vesperAsked}),p(C(a,{name:n.bot.name,age:n.bot.age+" years old",tell:n.bot.tell,n:n.n}),n.bot.name+", number "+n.n+"."),R(e)===1&&D(n,"pixel")&&e.round===0&&!e.cs.blurt){B(e.word.w),b(350,()=>le(n));return}_e(n.bot.name,()=>nn(n,_(n.bot.pace*.3,300,700)))}function Yn(){const e=l(),t=g();if(!O(e.round).safe&&e.roundMissed&&e.roundTook&&e.roundMissed>=e.roundTook&&(e.redo=(e.redo||0)+1)<=2){(e.roundOut||[]).forEach(s=>{s.gone||(s.in=!0,T(s)&&(e.outAsk=!1,e.speed=1,e.watch=!1))}),e.outSeq=(e.outSeq||[]).filter(s=>s.in===!1),e.roundOut=[],p(k(w.allMiss,e.seed+e.round)),b(900,z);return}if(Me(e),t.length<=1)return q();if(t.length<=5){const s=t.length===5?0:t.length===4?1:t.length===3?2:3;e.saidThin=e.saidThin||{},e.saidThin[s]||(e.saidThin[s]=1,p(w.thin[s]||""))}e.round++,e.redo=0,b(700,z)}function yt(e,t){const n=l();if(n.atMic=e,n.mode==="family"&&n.lastHuman!==e){n.phase="pass",p("Pass the device to "+M(e)+".","Pass.");return}Jt(e)}f.mbReady=()=>{const e=l();!e||e.phase!=="pass"||!e.atMic||Jt(e.atMic)};function Fe(){try{return state.calmMode?In:it}catch{return it}}function Jt(e){const t=l();t.lastHuman=e,t.phase="me",t.typed="",t.asked={},t.turnAsks=[];const n=t.clockTok=(t.clockTok||0)+1;t.clock={tok:n,ms:Fe(),deadline:Date.now()+Fe(),cost:0},p(C(k(w.callMe,t.seed+t.turn),{n:e.n}),"Number "+e.n+"."),_e(M(e),()=>B(t.word.w)),Xt(n)}function Xt(e){const t=l();if(!t||t.phase!=="me"||!t.clock||t.clock.tok!==e||state.nav!=="mockbee")return;const n=t.clock.deadline-Date.now();if(n<=0)return t.timeUp=!0,f.mbSpell();try{const s=document.getElementById("mb-clock");s&&(s.textContent=Math.ceil(n/1e3)+"s",s.classList.toggle("low",n<=5e3));const a=document.getElementById("mb-ring");a&&(a.style.strokeDashoffset=String(Rt*(1-_(n/t.clock.ms,0,1))))}catch{}setTimeout(()=>Xt(e),250)}const Ge=[["def","Definition","book"],["ps","Part of speech","grid"],["org","Origin","sprout"],["sent","Sentence","quote"],["say","Say it again","volume"],["alt","Alternate pronunciation","volume"]],K={def:"Definition",ps:"Part of speech",org:"Origin",sent:"Sentence",say:"Say it again",alt:"Alternate pronunciation"};function kt(e){try{if(typeof altPron=="function")return altPron(e.w)}catch{}try{const t=window.SB_ALT_PRON,n=nkey(e.w);return t&&Object.prototype.hasOwnProperty.call(t,n)?t[n]:null}catch{return null}}const te=e=>String(e??"").trim();function X(e,t){let n=te(e);if(!n)return"";try{typeof maskTxt=="function"&&(n=maskTxt(n,t))}catch{}n=Hn(n,t);const s=String(t||"").toLowerCase().replace(/(ies|es|s|ed|ing)$/,"");return s.length>=4&&s!==String(t).toLowerCase()&&(n=n.replace(new RegExp("\\b"+s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"[a-z]*","ig"),"▁▁▁")),n}const Hn=(e,t)=>String(e||"").replace(new RegExp(String(t||"").replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"[a-z]*","ig"),"▁▁▁");function j(e,t){if(!e||!e.w)return"";if(t==="def"){const n=X(e.d,e.w);return/[a-z]{3}/i.test(n)?n:""}if(t==="ps")return X(e.ps,e.w);if(t==="org")return X(e.o,e.w);if(t==="sent"){const n=X(e.s,e.w);return/[a-z]{3}/i.test(n)?n:""}if(t==="say")return"said";if(t==="alt"){const n=kt(e);return n?X([n.a,n.b].filter(Boolean).join(" · or · ")+(n.n?" — "+n.n:""),e.w)||"said":""}return""}const je=e=>Ge.map(t=>t[0]).filter(t=>!!j(e,t));f.mbAsk=e=>{const t=l();if(t&&t.mode==="team")return f.tnAsk(e);const n=l();if(!n||n.phase!=="me"||!n.clock||!K[e])return;const s=n.word||{};if(!j(s,e))return;const a=e==="say"||e==="alt";if(n.asked&&n.asked[e]&&!a){ce();return}if(n.asked={...n.asked||{},[e]:(n.asked&&n.asked[e]||0)+1},(n.turnAsks=n.turnAsks||[]).push(e),n.clock.deadline-=rt,n.clock.cost+=rt,e==="say"&&(F(),B(s.w)),e==="alt"){const o=kt(s);F(),ee({kind:"tts",text:o&&o.s||s.w,rate:.88})}render(),ce()};function ce(){setTimeout(()=>{const e=document.getElementById("mb-in");if(!e)return;const t=l();if(!(!t||t.phase!=="me"))try{e.focus();const n=e.value.length;e.setSelectionRange(n,n)}catch{}},0)}const Kn={greek:e=>(String(e.check).split(":")[1]||e.check).trim(),french:e=>String(e.rule).split(". ").slice(1).join(". "),latin:e=>e.check,epon:e=>String(e.check).split(". ").slice(1).join(". ")||e.check,endings:e=>e.check,hom:e=>String(e.rule).split(". ").slice(1,2).join("")||e.check};function Zt(e){const t=String(e.o||"").toLowerCase();return(e.t||[]).indexOf("eponyms")>=0?"epon":/greek/.test(t)?"greek":/french/.test(t)?"french":/latin/.test(t)?"latin":null}function gt(e){try{return typeof homPartners=="function"&&homPartners(e.w).length>0}catch{return!1}}function en(e,t){const n=window.SB_COACH_RULES;if(!n||!e)return"";let s=null,a="";t==="org"?(s=Zt(e),a="Origin: "+te(e.o).split(/[ ,;(]/)[0]):t==="ps"?/(able|ible|ance|ence|ant|ent)$/i.test(e.w)&&(s="endings",a="Part of speech: "+te(e.ps)):(t==="def"||t==="sent")&&gt(e)&&(s="hom",a="A sound-alike");const o=s&&n[s];if(!o)return"";let i=te((Kn[s]||(r=>r.check))(o));if(i=i.split(/(?<=\.)\s+/)[0],i.length>84){const r=Math.max(i.lastIndexOf(", ",84),i.lastIndexOf(" — ",84));r>30&&(i=i.slice(0,r)+".")}return i?X(a+" → "+i,e.w):""}const Qn=(e,t)=>e.mode==="champ"||(e.mode==="family"?t&&(t.band==="11-15"||t.band==="adult"):/^(hard|champ)$/.test(Pt(e.lvl,e.band)));f.mbType=e=>{const t=l();t&&(t.typed=String(e||""))},f.mbSpell=()=>{const e=l();if(!e||e.phase!=="me")return;if(e.mode==="team")return Os();const t=e.atMic&&I(e.atMic)?e.atMic:g().find(T);if(!t||!e.word)return;const n=sameSpelling(e.typed||"",e.word.w);if(e.phase="meDone",e.meOk=n,e.meTry=e.typed||"",e.clock=null,We(t,e.word,n,e.meTry,"oral",e.turnAsks||[]),!n){e.hold=()=>{if(l()!==e||!e.hold)return;e.hold=null;const a=e.missCard;e.missCard=null;try{a&&a.held&&a.close()}catch{}tn(e,t,n)};try{sfx("wrong")}catch{}render(),et(e);return}tn(e,t,n)},f.mbGoOn=()=>{const e=l();e&&e.hold&&e.hold()};function We(e,t,n,s,a,o){const i=l();if(!T(e)){(i.guests=i.guests||[]).push({pid:e.pid,w:t.w,ok:n});return}i.mine.push({w:t.w,ok:n,typed:s||"",kind:a,asks:(o||[]).slice(),rec:t});try{logBand(t,n,1)}catch{}if(n){try{markMastered(nkey(t.w))}catch{}try{payG(i)}catch{}}else try{mastEvidence(t.w,!1)}catch{}}function tn(e,t,n){if(e.c9)return bs(e,t,n);if(e.c2){try{n&&(sfx("correct"),burstConfetti(24))}catch{}p(C(k(n?w.meRight:w.meWrong,e.seed+e.round),{n:t.n,word:e.word.w})),t.hist.push(n),b(900,()=>vt(n));return}e.roundTook++;let s=!1;if(n){try{sfx("correct"),burstConfetti(24)}catch{}p(e.mode==="family"?"Correct, "+M(t)+".":C(k(w.meRight,e.seed+e.turn),{n:t.n}))}else if(s=pe(t),e.roundMissed++,e.mode==="family"?p(s?"No — the word was "+e.word.w+". Thank you, "+M(t)+".":"No — "+e.word.w+". Round one forgives."):p(C(k(s?w.meWrong:w.meSafe,e.seed+e.turn),{word:e.word.w})),s&&g().length===1&&bt(t,e.word)){t.hist.push(n);return}if(t.hist.push(n),e.turn++,e.phase="call",Me(e),s&&T(t)&&e.mode!=="family"&&g().length>1){e.outAsk=!0,e.phase="outChoice",render();return}b(900,Ae)}f.mbWatch=()=>{const e=l();!e||!e.outAsk||(e.outAsk=!1,e.watch=!0,e.speed=2,e.phase="call",p("Watching the rest — at double speed.","Go."),b(400,ts))},f.mbFinishNow=()=>{const e=l();!e||!e.outAsk&&!e.watch||(e.outAsk=!1,F(),Jn())};function Jn(){const e=l();let t=0;for(;g().length>1&&t++<400;){const n=O(e.round);if(!e.roster||!e.roster.length||e.turn>=e.roster.length){if(e.roster&&e.roster.length)if(!n.safe&&e.roundMissed&&e.roundTook&&e.roundMissed>=e.roundTook&&(e.redo=(e.redo||0)+1)<=2){if((e.roundOut||[]).forEach(c=>{c.gone||(c.in=!0)}),e.outSeq=(e.outSeq||[]).filter(c=>c.in===!1),re()){e.speed=1,e.watch=!1,e.roster=[],p(k(w.allMiss,e.seed+e.round)+" You are back in."),b(1200,z);return}}else e.round++,e.redo=0;e.roster=g().slice(),e.turn=0,e.roundMissed=0,e.roundTook=0,e.roundOut=[],e.mid=.5,wn(e);const r=O(e.round);if(r.kind==="lightning"&&e.roster.length>2){const c=e.roster.filter(u=>!I(u)).map(u=>({s:u,score:mn(u.bot,r)})).sort((u,d)=>u.score-d.score);c.length&&(c[0].s.hist.push(!1),pe(c[0].s)),e.turn=e.roster.length}continue}const s=e.roster[e.turn];if(!s.in||I(s)){e.turn++;continue}const a={_h:_(.5+n.press*.2,0,1),o:""};let o=[];if(R(e)&&n.kind!=="vocab"){const r=e.word;e.word=a,o=vn(e,s).map(c=>c.k),e.word=r}const i=n.kind==="vocab"?Ut(s.bot,a,n):He(s,a,n);if(R(e)&&S(e,"turn",{who:s.bot.id,asks:o,dark:!!e.dark,ok:i,sim:1}),e.roundTook++,s.hist.push(i),!i){const r=pe(s);if(e.roundMissed++,r&&g().length===1&&!n.sudden&&!s.gone){const c=g()[0];I(c)||(e.c2={rival:c,misser:s,words:[],step:0});const u=I(c)?!1:He(c,a,n)&&He(c,a,n);if(e.c2=null,!u){s.in=!0,e.outSeq=e.outSeq.filter(d=>d!==s),e.round++,e.roster=null;continue}}}Me(e),e.turn++}g().length>1&&g().slice().sort((s,a)=>(a.bot&&a.bot.skill||0)-(s.bot&&s.bot.skill||0)).slice(1).forEach(s=>{s.in=!1,e.outSeq=(e.outSeq||[]).concat([s])}),q()}function nn(e,t){b(t,()=>{const n=l();!n||n.view!=="stage"||(B(n.word.w),re()&&!n.watch&&!zt(n)?Xn(e):b(1200,()=>le(e)))})}function Xn(e){const t=l();if(!t)return;t.phase="practice";const n=(W[t.band]||W["8-10"]).win;t.practice={typed:"",deadline:Date.now()+n,forBot:e},render(),sn()}function sn(){const e=l();if(!e||e.phase!=="practice"||!e.practice||state.nav!=="mockbee")return;const t=e.practice.deadline-Date.now();if(t<=0){an();return}try{const n=document.getElementById("mb-countdown");n&&(n.textContent=Math.ceil(t/1e3)+"s")}catch{}setTimeout(sn,400)}function an(){const e=l();if(!e||!e.practice)return;const t=e.practice.forBot,n=e.practice.typed;e.lastPractice=n?{typed:n,correct:sameSpelling(n,e.word.w)}:null,e.practice=null,e.phase="bot",le(t)}f.mbPracType=e=>{const t=l();t&&t.practice&&(t.practice.typed=String(e||""))},f.mbPracSkip=()=>{l()&&l().practice&&an()};function le(e){const t=l();if(!t||t.view!=="stage")return;if(!t.word||!t.word.w)return q();const n=O(t.round);if(R(t)&&t.botAskFor!==e){t.botAskFor=e;const c=vn(t,e);if(c.length){t.botAsk=c,render(),b(500+420*c.length,()=>{l()===t&&t.atMic===e&&le(e)});return}}const s=He(e,t.word,n),a=s?t.word.w:ms(t,e)||ht(t.word.w);R(t)&&S(t,"turn",{who:e.bot.id,asks:t.botAskFor===e&&t.botAsk?t.botAsk.map(c=>c.k):[],dark:!!t.dark,ok:s,w:t.word.w,said:a}),t.botOut="",t.botOk=s,t.phase="botSpell",t.botLen=a.length,t.botStep=0;let o=0;const i=De(t),r=()=>{const c=l();if(c!==t||c.view!=="stage"||c.phase!=="botSpell"||state.nav!=="mockbee")return;c.botStep=++o,c.botOut=a.slice(0,o).toUpperCase().split("").join(" ");let u=null;try{u=document.getElementById("mb-live")}catch{}u?u.textContent=c.botOut:render(),o<a.length?setTimeout(r,_(e.bot.pace/a.length,55,150)/i):(render(),setTimeout(()=>{l()===t&&on(e,s)},460/i))};r()}function on(e,t){const n=l();if(!n)return;if(n.capRun===e)return hs(e);if(n.c9)return vs(n,e,t);if(n.c2){try{sfx(t?"correct":"wrong")}catch{}p(t?C(k(w.botRight,n.seed+n.round*5),{name:e.bot.name}):C(k(w.botWrong,n.seed+n.round*5),{name:e.bot.name,word:n.word.w})),e.hist.push(t),n.phase="call",b(800,()=>vt(t));return}n.roundTook++;const s=n.kind==="vocab";if(t){try{sfx("correct")}catch{}p(C(k(w.botRight,n.seed+n.turn*5),{name:e.bot.name}),"Correct.")}else{const a=pe(e);n.roundMissed++;try{sfx("wrong")}catch{}if(p(s?a?"No — that is not what it means. Thank you, "+e.bot.name+".":"Not the meaning — but nobody goes out this round.":a?C(k(w.botWrong,n.seed+n.turn*5),{name:e.bot.name,word:n.word.w}):C(k(w.botSafe,n.seed+n.turn*5),{name:e.bot.name,word:n.word.w}),s?a?"No.":"No — but this round forgives.":a?"No. "+n.word.w+".":"No — but round one forgives."),a&&g().length===1&&fs(n,e)){e.hist.push(t),n.phase="call";return}if(a&&g().length===1&&!e.gone&&bt(e,n.word)){e.hist.push(t),n.phase="call";return}}e.hist.push(t),n.turn++,n.phase="call",Me(n),b(700,Ae)}const $t=6,Zn=75e3;function es(){const e=l();if(!(!e||e.view!=="stage")){if(!re())return Ue();e.phase="written",e.wr={i:0,typed:"",got:0,done:[],deadline:Date.now()+Zn,tick:e.wrTick=(e.wrTick||0)+1},e.word=e.words[0],render(),B(e.word.w),rn(e.wr.tick)}}function rn(e){const t=l();if(!t||t.phase!=="written"||!t.wr||t.wr.tick!==e||state.nav!=="mockbee")return;const n=t.wr.deadline-Date.now();if(n<=0)return Ue();try{const s=document.getElementById("mb-wr-clock");s&&(s.textContent=Math.ceil(n/1e3)+"s")}catch{}setTimeout(()=>rn(e),300)}f.mbWrType=e=>{const t=l();t&&t.wr&&(t.wr.typed=String(e||""))},f.mbWrGo=()=>{const e=l();if(!e||e.phase!=="written"||!e.wr)return;const t=e.words[e.wr.i];if(!t)return Ue();const n=sameSpelling(e.wr.typed||"",t.w);n&&e.wr.got++,e.wr.done.push({w:t.w,ok:n}),We(g().find(T),t,n,e.wr.typed,"written",[]);try{logGameWord(nkey(t.w)),sfx(n?"correct":"wrong")}catch{}if(e.wr.typed="",e.wr.i++,e.wr.i>=e.words.length)return Ue();e.word=e.words[e.wr.i],render(),F(),B(e.word.w)};function Ue(){const e=l();if(!e)return;const t=O(e.round),n=g(),s=(e.words||[]).length||$t,a=n.map(r=>({s:r,score:T(r)?e.wr&&e.wr.got||0:Array.from({length:s},(c,u)=>qt(r.bot,e.words[u]||{},t)).filter(Boolean).length}));a.forEach(r=>{r.tb=U()}),a.sort((r,c)=>r.score-c.score||r.tb-c.tb);let o=Math.max(0,Math.min(Math.floor(n.length/3),n.length-2));for(;o>0&&a[o-1].score===a[o].score;)o--;e.phase="writtenDone",e.wr=null,e.board=a.map(r=>({name:M(r.s),me:T(r.s),score:r.score,of:s})).reverse(),a.slice(0,o).forEach(r=>{r.s.hist.push(!1),r.s.in=!1,e.outSeq=(e.outSeq||[]).concat([r.s])});const i=a.slice(0,o).some(r=>T(r.s));p(o?"The papers are marked. "+a.slice(0,o).map(r=>M(r.s)).join(", ")+(o>1?" sit down.":" sits down."):"The papers are marked. Everybody stays."),b(2600,()=>{const r=l();if(r){if(r.board=null,g().length<=1)return q();if(r.round++,r.redo=0,i&&g().length>1){r.outAsk=!0,r.phase="outChoice",r.roster=[],r.turn=0,render();return}z()}})}const ts=()=>{const e=l();e&&(!e.roster||!e.roster.length?z():Ae())};function ns(e,t){const n=l();if(n.vq=n.vqs&&n.vqs.length?n.vqs[n.turn%n.vqs.length]:null,!n.vq)return q();if(n.word=n.vq.w,n.vPick=null,n.vprac=null,n.lastVPrac=null,I(e)){n.phase="vme",p(C(k(w.callVocMe,n.seed+n.turn),{n:e.n})),_e(M(e),()=>B(n.vq.w.w));return}if(!re()||n.watch||zt(n))return n.phase="vbot",p(C(k(w.callVocBot,n.seed+n.turn*3+n.round),{name:e.bot.name,n:e.n,vtell:e.bot.vtell||"thinks about it"})),dn(e,t);n.phase="vprac",n.vprac={pick:null,deadline:Date.now()+8e3,forBot:e},p(C(k(w.callVocBot,n.seed+n.turn*3+n.round),{name:e.bot.name,n:e.n,vtell:e.bot.vtell||"thinks about it"})),_e(e.bot.name,()=>B(n.vq.w.w)),cn()}function cn(){const e=l();if(!e||e.phase!=="vprac"||!e.vprac||state.nav!=="mockbee")return;const t=e.vprac.deadline-Date.now();if(t<=0)return ln();try{const n=document.getElementById("mb-vcount");n&&(n.textContent=Math.ceil(t/1e3)+"s")}catch{}setTimeout(cn,400)}f.mbVPracPick=e=>{const t=l();!t||t.phase!=="vprac"||!t.vprac||t.vprac.pick!=null||!t.vq||(t.vprac.pick=t.vq.choices[+e],render())},f.mbVPracSkip=()=>{l()&&l().phase==="vprac"&&ln()};function ln(){const e=l();if(!e||!e.vprac)return;const t=e.vprac.forBot,n=e.vprac.pick;e.lastVPrac=n?{pick:n,correct:n===e.vq.answer}:null,e.vprac=null,e.phase="vbot",e.vPick=null,render(),dn(t,O(e.round))}function dn(e,t){const n=l();b(_(e.bot.pace*.7,800,2e3),()=>{const s=l();if(!s||s.phase!=="vbot")return;const a=Ut(e.bot,s.vq.w,t);s.vPick=a?s.vq.answer:J(s.vq.choices.filter(o=>o!==s.vq.answer))[0],render(),b(900,()=>on(e,a))})}f.mbVocPick=e=>{const t=l();if(!t||t.phase!=="vme"||t.vPick!=null||!t.vq)return;const n=t.atMic&&I(t.atMic)?t.atMic:g().find(T);if(!n)return;t.vPick=t.vq.choices[+e];const s=t.vPick===t.vq.answer;t.phase="vmeDone",t.meOk=s;try{sfx(s?"correct":"wrong"),s&&burstConfetti(18)}catch{}const a=()=>{const o=l();if(!o)return;if(o.c2){p(s?"Correct — and that is the title.":"That is not the meaning."),n.hist.push(s),b(900,()=>vt(s));return}o.roundTook++;let i=!1;if(s)p("Correct.");else if(i=pe(n),o.roundMissed++,p(i?"That is not the meaning. Thank you, speller.":"Not that one — but nobody goes out this round."),i&&g().length===1&&bt(n,o.vq.w)){n.hist.push(s),render();return}if(n.hist.push(s),o.turn++,o.phase="call",i&&T(n)&&g().length>1){o.outAsk=!0,o.phase="outChoice",render();return}b(900,Ae)};s?(render(),b(1100,a)):(t.hold=()=>{l()!==t||!t.hold||(t.hold=null,render(),b(300,a))},render())};const ss=6e4;function as(){const e=l();if(!(!e||e.view!=="stage")){if(!re())return ze();e.phase="bolt",e.bolt={i:0,typed:"",got:0,miss:0,deadline:Date.now()+ss,done:[],tick:e.boltTok=(e.boltTok||0)+1},p(k(w.boltIn,1)),B((e.words[0]||{}).w||""),un(e.bolt.tick)}}function un(e){const t=l();if(!(!t||t.phase!=="bolt"||!t.bolt||state.nav!=="mockbee")&&e===t.bolt.tick){if(Date.now()>=t.bolt.deadline)return ze();try{const n=document.getElementById("mb-bolt-clock");n&&(n.textContent=Math.ceil((t.bolt.deadline-Date.now())/1e3)+"s")}catch{}setTimeout(()=>un(e),250)}}f.mbBoltType=e=>{const t=l();t&&t.bolt&&(t.bolt.typed=String(e||""))},f.mbBoltGo=()=>{const e=l();if(!e||e.phase!=="bolt"||!e.bolt)return;const t=e.bolt,n=e.words[t.i%e.words.length];if(!n)return ze();const s=sameSpelling(t.typed||"",n.w);s?t.got++:t.miss++,t.done.push({w:n.w,typed:t.typed,ok:s}),We(g().find(T),n,s,t.typed,"lightning",[]);try{logGameWord(nkey(n.w))}catch{}t.typed="",t.i++;try{sfx(s?"correct":"wrong")}catch{}const a=e.words[t.i%e.words.length];render(),a&&(F(),B(a.w))};function mn(e,t){const n=5+e.skill*11,s=Math.max(3,Math.round(n*(.85+U()*.3)));let a=0;for(let o=0;o<s;o++){const i=e.skill-(1-e.nerve)*.18*(t&&t.press||0)+(U()-.5)*(e.vary||.1);U()<_(i,.05,.97)&&a++}return a}function ze(){const e=l();if(!e)return;const t=g(),n=O(e.round);e.phase="boltDone",p(k(w.boltEnd,e.seed+e.round));const s=t.map(o=>({s:o,score:I(o)?e.bolt&&e.bolt.got||0:mn(o.bot,n),tb:U()}));s.sort((o,i)=>o.score-i.score||o.tb-i.tb),e.boltBoard=s.map(o=>({name:M(o.s),me:T(o.s),score:o.score})).reverse();const a=t.length>2?s[0].s:null;render(),b(2200,()=>{const o=l();if(o){if(a?(a.hist.push(!1),pe(a),p(M(a)+" spelled the fewest. Thank you, speller.")):p("Both of you held. We go back to the words."),o.boltBoard=null,o.bolt=null,g().length<=1)return q();if(o.round++,o.redo=0,a&&T(a)&&g().length>1){o.outAsk=!0,o.phase="outChoice",o.turn=0,o.roster=[],render();return}b(1200,z)}})}function St(){const e=l();R(e)&&ps(e)||(e.coChamps=g().slice(),p("Time is called. Everyone still standing shares the title.","Time."),b(1200,()=>q(!0)))}function q(e){const t=l();if(!t||t.view==="result")return;const n=g(),s=n[0]||null,a=n.some(T);t.view="result",t.phase="over",t.champ=s,t.meWon=a,t.co=e&&n.length>1?n.slice():null,t.atMic=s,t.clock=null,t.practice=null,t.outAsk=!1,t.ms=Pe(t);const o=t.outSeq||[],i=t.field.length,r=v=>v.in?1:Math.max(2,i-o.indexOf(v));t.places=t.field.map(v=>({s:v,place:r(v)})).sort((v,A)=>v.place-A.place);const c=t.field.find(T),u=c?r(c):i;t.place=u;const d=t.mine.length,h=t.mine.filter(v=>v.ok).length;t.pct=d?h/d:0;let $=0;!!c&&d>0&&t.pct>=.7&&u<=3&&u<i&&($=addCoins("contest")||0),t.contest=$,t.pay=(t.bonus||0)+$,t.lvlNote="";const m=R(t);if(t.mode==="bee"&&d)try{if(window.SB_LEVEL&&typeof SB_LEVEL.after=="function"){const v=SB_LEVEL.after("mockbee",t.pct)||{};if(v.dropped)t.lvlNote="Let’s warm up on "+(me[v.level]||v.level)+". You can move back up any time.";else if(v.offerUp){const A=ge.indexOf(Pt(v.level||t.lvl,t.band));t.lvlUp=typeof v.offerUp=="string"?v.offerUp:A>=0&&A<ge.length-1?ge[A+1]:null}}}catch{}if(t.mode!=="family"&&!m){const v=$e();v.played=(v.played||0)+1,v.best=v.best?Math.min(v.best,u):u,a&&(v.wins=(v.wins||0)+1),Gn(v)}try{save()}catch{}if(m===8){S(t,"cut");try{sfx(a?"correct":"wrong")}catch{}}else if(a){try{burstConfetti(120),sfx("win")}catch{}p(t.co?"Time is called — and you are one of the champions.":k(w.winMe,t.seed))}else{try{sfx("lose")}catch{}p(t.co?"Time is called. "+t.co.map(M).join(", ")+" share the title.":C(k(w.winBot,t.seed),{name:s?M(s):"Nobody"}))}m&&(S(t,"result",{place:u,of:i,champion:a?"me":s&&s.bot?s.bot.id:null,co:!!t.co}),ys(t)),render()}const Ce=e=>e+(e%10===1&&e%100!==11?"st":e%10===2&&e%100!==12?"nd":e%10===3&&e%100!==13?"rd":"th");f.mbQuit=()=>{if(de(state.mb))return Vs(state.mb);if(F(),Be(state.mb),Q){try{Q.destroy()}catch{}Q=null}state.mb=null,state.nav="games",render()},f.mbAgain=()=>{f.mbStart()},f.mbLobby=()=>{const e=l();f.mbOpen(e&&e.mode)},f.mbSetDiff=e=>{const t=active();if(t){t.mbDiff=e;try{save()}catch{}render()}},f.mbLevelUp=e=>{try{window.SB_LEVEL&&ge.indexOf(e)>=0&&SB_LEVEL.set("mockbee",e)}catch{}const t=l();t&&(t.lvlUp=null,t.lvlNote="Moved up to "+(me[e]||e)+"."),render()},f.mbAddMissed=()=>{const e=l();if(!e||e.addedMissed)return;const t=new Set;e.mine.filter(n=>!n.ok).forEach(n=>{const s=nkey(n.w);if(!t.has(s)){t.add(s);try{addMiss(n.rec||{w:n.w},"mark")}catch{}}}),e.addedMissed=t.size||-1;try{save()}catch{}if(de(e)){const n=e.circ.act;xt(()=>window.SB_CIRCUIT&&typeof SB_CIRCUIT.hallFiled=="function"&&SB_CIRCUIT.hallFiled(n))}render()};const de=e=>e&&(e.mode==="venue"||e.mode==="team")&&e.circ?e.circ:null,R=e=>{const t=de(e);return t&&e.mode==="venue"&&(P[t.act]||{}).n||0},D=(e,t)=>!!e&&e.kind==="bot"&&e.bot&&e.bot.id===t;function S(e,t,n){(e.hallLog=e.hallLog||[]).push(Object.assign({k:t,round:e.round},n||{}))}const pn=(e,t)=>(e.hallLog||[]).some(n=>n.k===t),Ye=()=>g().filter(e=>e.kind==="bot"),hn=e=>Math.max(1,Math.floor(dt(e)/2)),os=e=>Math.max(1,dt(e)-2);function fn(e){for(const t of["champ","hard","medium","auto","easy"]){const n=H(2,{purpose:"contest",key:"mockbee",level:t,needDef:!0,filter:s=>nkey(s.w)===e});if(n&&n[0]&&nkey(n[0].w)===e)return n[0]}return null}function ue(e){const t=te(e);return t?t.split(/\s*(?:[\/,;(]|\bfrom\b|\bvia\b|\band\b)\s*/i)[0].trim():""}const bn=/ph|ch|rh|ps|th|y|x|z|k/;function is(e){const t=n=>!Se(n)&&ue(n.o).toLowerCase()==="greek"&&bn.test(n.w)&&!(e.circ.reserved||[]).includes(nkey(n.w));for(const n of[e.lvl,"auto","hard","champ","easy"]){const s=H(4,{purpose:"contest",key:"mockbee",level:n,needDef:!0,filter:t});if(s&&s[0])return s[0]}return null}function rs(e){const t=P[e.venue]?e.venue:P[e.act]?e.act:null;if(!t)return f.mbOpen("bee");state.nav="mockbee",state.screen="app";const n=Array.isArray(e.family)?e.family.map(s=>nkey(s&&s.w?s.w:s)).filter(Boolean):[];state.mb={view:"lobby",mode:"venue",field:null,round:0,circ:{act:t,n:P[t].n,family:n,famSet:new Set(n),seed:e.seed==null?null:e.seed>>>0,replay:!!e.replay,runs:0}}}function cs(e){const t=active(),n=e.circ,s=P[n.act],a=Z(t),o=Date.now();n.runs=(n.runs||0)+1;const i=n.seed!=null?n.seed+n.runs-1>>>0:((o/1e3|0)^o%1e3*2654435761)>>>0,r={view:"stage",mode:"venue",circ:n,band:a,lvl:lt(),seed:i,rnd:Ve(i),t0:o,speed:1,field:null,round:0,turn:0,phase:"roundIn",word:null,typed:"",asked:{},announce:"",place:0,bonus:0,mine:[],log:[],hallLog:[],cs:{seen:{}},avatar:t&&t.avatar||"bizzy",name:t&&t.name||"You"};state.mb=r;const c=(ie[a]||ie["8-10"])[s.n]||[],u=(W[a]||W["8-10"]).ids,d=Math.max.apply(null,u.map(y=>V(y).skill)),h=c.map(y=>{const N=V(y);return{kind:"bot",bot:u.indexOf(y)>=0?N:Object.assign({},N,{skill:Math.min(N.skill,d)})}}),$={kind:"me"},x=h.length+1,m=new Array(x).fill(null);if(h.forEach(y=>{const N=(s.seats||{})[y.bot.id];N&&N<=x&&!m[N-1]&&(m[N-1]=y)}),s.beside){const y=m.findIndex(Lt=>D(Lt,s.beside)),N=y>=0&&y+1<x&&!m[y+1]?y+1:y>0&&!m[y-1]?y-1:-1;N>=0&&(m[N]=$)}const v=J(h.filter(y=>m.indexOf(y)<0).concat(m.indexOf($)<0?[$]:[]),r.rnd);for(let y=0;y<x;y++)m[y]||(m[y]=v.shift());m.forEach((y,N)=>{y.n=N+1,y.in=!0,y.hist=[]}),r.field=m,r.myN=$.n,n.reserved=[];const A={};s.n===5&&(A.crack=fn("reconnaissance"),A.crack&&n.reserved.push("reconnaissance")),s.n===7&&(A.unheard=fn("triskaidekaphobia"),A.unheard&&n.reserved.push("triskaidekaphobia")),s.n===4&&(A.greek=is(r),A.greek&&n.reserved.push(nkey(A.greek.w))),r.cs.words=A,["crack","unheard","greek"].forEach(y=>{y in A&&!A[y]&&S(r,"noWord",{which:y})}),p(k(w.open,1)),b(1400,()=>{p(C(k(w.draw,r.seed+1),{n:r.myN})),z()}),render()}function ls(e,t){const n=l(),s=n.circ,a=[],o=n.used||(n.used=new Set),i=new Set(s.reserved||[]),r=m=>!!m&&!!m.w&&!!m.d&&/^[a-z][a-z-]{2,}$/i.test(m.w)&&!i.has(nkey(m.w))&&!Se(m),c=(m,v)=>{let A=0;for(const y of m||[]){if(A>=v||a.length>=e)break;if(!r(y))continue;const N=nkey(y.w);o.has(N)||a.some(Lt=>nkey(Lt.w)===N)||(o.add(N),a.push(y),A++)}return A},u=t.sdN>=0?1:t.tier||0,d=Math.round(e*.6),h=Math.round(e*.25),$=e-d-h;let x=0;if(s.famSet&&s.famSet.size)for(const m of[n.lvl,"auto","hard"]){if(x>=d)break;x+=c(H(d+6,{purpose:"contest",key:"mockbee",level:m,tier:u,needDef:!0,filter:v=>s.famSet.has(nkey(v.w))&&r(v)}),d-x)}if(c(H(h+4,{purpose:"review",needDef:!0,filter:r}),h),c(H($+4,{purpose:"contest",key:"mockbee",level:n.lvl,tier:Math.min(1,u+1),needDef:!0,filter:r}),$),a.length<e)for(const m of Gt(e-a.length,t,null,r)){if(a.length>=e)break;a.some(v=>nkey(v.w)===nkey(m.w))||a.push(m)}return J(a,n.rnd)}function ds(e,t){const n=R(e),s=e.cs&&e.cs.words||{},a=e.cs.seen[t.bot.id]||0;if(n===5&&D(t,"samurai")&&e.round>=1&&!e.cs.crack&&s.crack)return s.crack;if(n===7&&D(t,"snowfox")&&!a&&s.unheard)return s.unheard;if(n===4&&D(t,"astro")&&!a&&s.greek)return s.greek;if(n===9&&e.dark&&D(t,"goldlegend")&&!e.cs.vesperAsked&&!(e.word&&te(e.word.o)))for(let o=0;o<4;o++){const i=G(1,O(e.round))[0];if(i&&te(i.o))return i}return null}function vn(e,t){const n=R(e),s=e.word||{},a=t.bot.id,o=e.cs.seen[a]||0,i=je(s);let r=[];return n===2&&a==="scopey"?r=o?["def","ps"]:i.slice():n===4&&a==="astro"?r=["org"]:n===7&&a==="snowfox"&&e.cs.words&&e.word===e.cs.words.unheard?r=["def","sent","ps","org","alt"]:n===9&&e.dark&&(a==="comet"&&!e.cs.daxDef?r=["def"]:a==="goldlegend"?r=["org"]:a==="scopey"?r=i.slice():a==="astro"?r=["org"]:r=[i.indexOf("sent")>=0&&o%2?"sent":"def"]),r=r.filter((c,u,d)=>d.indexOf(c)===u),!r.length&&n===9&&e.dark&&(r=["say"]),r.length?(n===2&&a==="scopey"&&(o?S(e,"theoPs",{asks:r.slice(),w:s.w}):S(e,"theoAll",{asks:r.slice(),of:i.length,w:s.w})),n===4&&a==="astro"&&(S(e,"miraOrigin",{w:s.w,origin:ue(s.o)}),e.cs.words&&e.word===e.cs.words.greek&&(S(e,"thunder",{who:a,w:s.w}),ws(e))),n===7&&a==="snowfox"&&r.length===5&&S(e,"sukiAsks",{asks:r.slice(),origin:j(s,"org"),w:s.w}),n===9&&e.dark&&(S(e,"darkAsk",{who:a,asks:r.slice()}),a==="comet"&&!e.cs.daxDef&&(e.cs.daxDef=1,S(e,"daxDef")),a==="goldlegend"&&!e.cs.vesperAsked&&(e.cs.vesperAsked=1,S(e,"vesperAsks",{asks:r.slice()}))),r.map(c=>({k:c,label:K[c],answer:c==="say"?"said again":j(s,c)||"none on file"}))):[]}function us(e,t,n){const s=R(e);if(!s)return;const a=t.bot.id,o=e.cs,i=!o.seen[a];if(o.seen[a]=(o.seen[a]||0)+1,e.capRun===t)return!1;const r=Ye().filter(c=>c!==t).length;switch(s){case 1:if(a==="pixel"&&e.round===0&&!o.blurt)return o.blurt=1,S(e,"blurt",{who:a}),!1;if(a==="pixel"&&e.round>=1&&!o.pipOut)return o.pipOut=1,t.gone=1,S(e,"pipOut",{who:a}),!1;break;case 2:if(a==="scopey"&&i)return S(e,"theoRight",{w:e.word&&e.word.w}),!0;break;case 3:if(a==="beaker"&&Ye().length>3)return!0;break;case 4:if(a==="astro"&&i)return S(e,"miraGreek",{w:e.word&&e.word.w,origin:ue(e.word&&e.word.o)}),!0;break;case 5:if(a==="samurai"&&e.round>=1&&!o.crack)return o.crack=1,t.gone=1,S(e,"kwameCrack",{w:e.word&&e.word.w}),!1;break;case 6:if((a==="melody"||a==="samurai")&&Ye().length>3)return!0;break;case 7:if(a==="snowfox"&&i)return S(e,"sukiRight",{w:e.word&&e.word.w}),!0;break;case 8:if(a==="comet"&&e.round===0)return S(e,"daxRoundOne",{ok:!0}),!0;if(a==="comet"&&!o.daxFaded&&(e.round>=os(e)||g().length<=2))return o.daxFaded=1,S(e,"daxFade"),!1;break;case 9:if((a==="comet"||a==="pixel")&&e.round<hn(e)||a==="goldlegend"&&(r>0||e.c2&&e.c2.rival===t||e.c9))return!0;break}}function He(e,t,n){const s=l(),a=R(s),o=a?us(s,e,n):void 0,i=o===!0||o===!1?o:qt(e.bot,t,n);return a===8&&D(e,"comet")&&!i&&s.round>=1&&!s.cs.daxFaded&&(s.cs.daxFaded=1,S(s,"daxFade",{natural:1})),a&&!i&&s.round>=1&&S(s,"miss",{who:e.bot.id}),i}function ms(e,t){return R(e)===5&&D(t,"samurai")&&e.word&&nkey(e.word.w)==="reconnaissance"?e.word.w.replace("ss","s"):""}function wn(e){const t=R(e);t&&(t===9&&!e.dark&&e.round>=hn(e)&&(e.dark=1,S(e,"blackout",{standing:g().filter(n=>n.kind==="bot").map(n=>n.bot.id)})),Me(e))}function Me(e){const t=R(e),n=Ye().map(s=>s.bot.id);t===3&&!pn(e,"rafiLast3")&&n.length<=3&&n.indexOf("beaker")>=0&&S(e,"rafiLast3",{standing:n}),t===6&&!pn(e,"inesKwameLast3")&&n.length<=3&&n.indexOf("melody")>=0&&n.indexOf("samurai")>=0&&S(e,"inesKwameLast3",{standing:n})}function ps(e){const t=R(e);if(!t||e.cs.capDone)return!1;const n=P[e.circ.act];if(t<=8){const o=e.field.find(i=>D(i,n.letter)&&i.in);return!o||!(re()||t===8)?!1:(e.cs.capDone=1,e.capRun=o,e.word=G(1,O(e.round))[0]||e.word,e.atMic=o,e.typed="",e.asked={},e.lastPractice=null,e.botAsk=null,e.botAskFor=o,e.phase="bot",e.botOut="",p(C(w.callBot[1],{name:o.bot.name,n:o.n}),o.bot.name+"."),B(e.word.w),b(900,()=>le(o)),!0)}e.cs.capDone=1;const s=e.field.find(o=>D(o,"goldlegend")),a=e.field.find(T);return g().filter(o=>o!==s&&o!==a).forEach(o=>{o.in=!1,o.hist.push(!1),e.outSeq=(e.outSeq||[]).concat([o])}),s&&s.in&&a&&a.in?(S(e,"capChampWord"),e.c9={mode:"cap",word:G(1,O(e.round))[0]},p("Time is called. There are no co-champions in this hall: the championship word decides it.","Time."),b(1400,yn),!0):(b(600,()=>q()),!0)}function hs(e){const t=l();t.capRun=null,e.in=!1,e.hist.push(!1),t.outSeq=(t.outSeq||[]).concat([e]),S(t,"capOut",{who:e.bot.id});try{sfx("wrong")}catch{}p(C(k(w.botWrong,t.seed+t.round*5),{name:e.bot.name,word:t.word.w}),"No. "+t.word.w+"."),b(1e3,St)}function fs(e,t){if(R(e)!==9||!D(t,"goldlegend")||e.c2||e.c9)return!1;const n=g();return n.length!==1||!T(n[0])?!1:(S(e,"vesperMiss"),e.c9={mode:"vmiss",word:G(1,O(e.round))[0]},b(1100,yn),!0)}function yn(){const e=l();if(!e||e.view!=="stage"||!e.c9)return;const t=e.field.find(T);if(e.word=e.c9.word,!e.word||!e.word.w)return e.c9=null,q();e.typed="",e.asked={},e.lastPractice=null,e.turnAsks=[],e.atMic=t,S(e,"champWordTo",{who:"me",mode:e.c9.mode}),p(C(k(w.c2Champ,e.seed+7),{name:M(t)})),yt(t,!0)}function bs(e,t,n){const s=e.c9;t.hist.push(n);try{n&&(sfx("correct"),burstConfetti(24))}catch{}if(S(e,"champWord",{who:"me",ok:n,mode:s.mode}),s.mode==="vmiss"||n){const o=e.field.find(i=>D(i,"goldlegend"));o&&o.in&&(o.in=!1,o.hist.push(!1),e.outSeq=(e.outSeq||[]).concat([o])),e.c9=null,p(n?C(k(w.meRight,e.seed),{n:t.n}):C(k(w.meWrong,e.seed),{word:e.word.w})),b(1100,()=>q());return}t.in=!1,e.outSeq=(e.outSeq||[]).concat([t]);const a=e.field.find(o=>D(o,"goldlegend"));s.mode="vesper",p(C(k(w.meWrong,e.seed),{word:e.word.w})),b(1400,()=>{l()===e&&(e.atMic=a,e.phase="bot",e.botOut="",e.botAsk=null,e.botAskFor=a,le(a))})}function vs(e,t,n){t.hist.push(n),e.c9=null,S(e,"champWord",{who:t.bot.id,ok:n});try{sfx(n?"correct":"wrong")}catch{}p(C(k(w.botRight,e.seed),{name:t.bot.name}),"Correct."),b(1e3,()=>q())}function ws(e){e.flash=Date.now(),setTimeout(()=>{l()===e&&e.flash&&(e.flash=0,state.nav==="mockbee"&&render())},1100);try{if(state.sound===!1||state.calmMode)return;const t=window.SB_VOL&&typeof SB_VOL.fx=="function"?SB_VOL.fx():.5;if(!(t>0))return;const n=typeof audioCtx=="function"?audioCtx():null;if(!n)return;const s=Math.floor(2.4*n.sampleRate),a=n.createBuffer(1,s,n.sampleRate),o=a.getChannelData(0);let i=2463534242;for(let d=0;d<s;d++){i^=i<<13,i^=i>>>17,i^=i<<5;const h=d<900?d/900:Math.pow(1-d/s,2.4);o[d]=((i>>>0)/4294967296*2-1)*h}const r=n.createBufferSource();r.buffer=a;const c=n.createBiquadFilter();c.type="lowpass",c.frequency.value=170;const u=n.createGain();u.gain.value=1.4*t,r.connect(c),c.connect(u),u.connect(n.destination);try{window.SB_VOL&&SB_VOL.duck(1400)}catch{}r.start()}catch{}}function ys(e){const t=e.circ,n=P[t.act];if(!n)return;const s=e.field.find(T),a=h=>{const $=(e.places||[]).find(x=>x.s===h);return $?$.place:e.field.length},o=e.field.find(h=>D(h,n.letter)),i=!!s&&(e.meWon||(o?a(s)<a(o):!0)),r=e.mine.map(h=>({w:h.w,ok:h.ok,asks:(h.asks||[]).length})),c=[];e.mine.filter(h=>!h.ok).forEach(h=>{c.indexOf(h.w)<0&&c.push(h.w)});let u="";try{const h=e.mine.filter($=>$.ok).map($=>$.rec||{w:$.w});u=h.length?h.slice().sort(($,x)=>window.SB_TRICK?SB_TRICK.diff(x)-SB_TRICK.diff($):x.w.length-$.w.length)[0].w:""}catch{}const d={place:e.place,of:e.field.length,words:r,missed:c,replay:!!t.replay,act:t.act,round:n.n,above:i,letter:n.letter,letterPlace:o?a(o):null,headPlace:o?a(o):null,champion:e.meWon?"me":e.champ&&e.champ.bot?e.champ.bot.id:null,co:!!e.co,asks:e.mine.reduce((h,$)=>h+($.asks||[]).length,0),asked:e.mine.map(h=>({w:h.w,ok:h.ok,asks:(h.asks||[]).slice()})),spelled:u,lastMissed:c.length?c[c.length-1]:"",band:e.band,seed:e.seed,log:(e.hallLog||[]).map(h=>Object.assign({},h))};e.report=d,xt(()=>window.SB_CIRCUIT&&typeof SB_CIRCUIT.onHall=="function"&&SB_CIRCUIT.onHall(t.act,d))}function xt(e){const t=()=>{try{e()}catch{}};try{if(typeof lazyNeed=="function"){lazyNeed("circuit",t);return}}catch{}t()}const fe=8,kn=e=>e==="11-15"?"11-15":"8-10",Ke=e=>ye.filter(t=>t[e]),ks="Team Night · Round of · Leave · the Circuit · Ravenmere · second team · vs Ravenmere · Start Team Night · A point a word, Ravenmere first. You are the caller: ask the Pronouncer, then call who takes each word — it can change until you send it. Every third word is yours. · Team Night against Ravenmere’s second team. Ravenmere spell first. · Team Night. Ravenmere spell first; then the Circuit. · as a pair, for Ravenmere. · Correct. A point to Ravenmere. · Not correct. No point to Ravenmere. · Your call. Listen, ask the Pronouncer anything, then call who takes it. · spells it for the Circuit. · Correct. A point to the Circuit. · Not correct. The word was · The last word is yours. · Your word. · that one is yours to spell. · Steady beat: this one is yours to spell. · Second try. Your teammates can help. · Correct. The score is level. · Not this time. No point to the Circuit. · The captain takes this call himself: Latin, to · The captain calls it. · The captain asks the Pronouncer the language of origin. · Changed call: · The tiebreaker. The captain calls it to Vesper. · Correct. The Circuit wins. · The hall settles… · captain, from the bench · the caller · Call: · Language of origin, please. · Origin. · none on file · Pronouncer. It sounds like another word. · Your call · Who takes this word? · Again · Send it → · Continue → · Second try · Your word · Steady beat · your word · Listen, ask, then spell it. · Correct · Not correct · The word was · The word is · Continue, and the score is level. · Ravenmere spell · No part to split off: spell it sound by sound. · Said twice, slowly. · Breathe out. Then spell it one sound at a time. · Home language: · spell it · Spell it →";function gs(e){const t=[ks,e&&e.name||""];ye.forEach(n=>{t.push(n.call),["8-10","11-15"].forEach(s=>{n[s]&&t.push(Ot(n[s],e))})}),Ge.forEach(n=>t.push(n[1]));for(const n in K)t.push(K[n]);for(const n in be)t.push(be[n][0],be[n][1]);return Ne.forEach(n=>t.push(n.name)),ke.forEach(n=>t.push(n.name)),new Set(t.join(" ").toLowerCase().match(/[a-z]+/g)||[])}const $s={greek:"Greek",latin:"Latin",french:"French","old english":"Old English"};function Qe(e,t){if(t==="11-15"&&gt(e))return"Needs questions";const n=ue(e&&e.o).toLowerCase();return n?$s[n]||"Steady beat":"Nobody's heard it"}const gn={Greek:e=>bn.test(e.w),"Old English":e=>String(e.w).length<=9};function Ss(e){state.mb={view:"lobby",mode:"team",field:[],round:0,circ:{act:"stage",team:!0,seed:e.seed==null?null:e.seed>>>0,replay:!!e.replay,runs:0}}}function ne(e,t,n){n=n||{};const s=a=>!!a&&!!a.w&&!!a.d&&/^[a-z]{3,}$/i.test(a.w)&&!e.used.has(nkey(a.w))&&!Se(a)&&!(e.shown&&e.shown.has(String(a.w).toLowerCase()))&&(!t||Qe(a,e.lect)===t&&(!gn[t]||gn[t](a)))&&(!n.filter||n.filter(a));for(const a of n.levels||[e.lvl,"auto","hard","medium","champ","easy"]){const i=(H(4,{purpose:"contest",key:"mockbee",level:a,needDef:!0,filter:s})||[]).find(s);if(i)return e.used.add(nkey(i.w)),i}return null}function xs(){const e=new Set;try{const t=(active()||{}).mast||{};for(const n in t)Object.prototype.hasOwnProperty.call(t,n)&&t[n]&&!t[n].leg&&(typeof mastIsMastered=="function"?mastIsMastered(t[n]):t[n].b>=2)&&e.add(n)}catch{}return e}function Ts(e){const t=active(),n=e.circ;n.runs=(n.runs||0)+1;const s=Z(t),a=kn(s),o=Date.now(),i=n.seed!=null?n.seed+n.runs-1>>>0:((o/1e3|0)^o%1e3*2654435761)>>>0,r=!!n.replay||n.runs>1,c={view:"stage",mode:"team",circ:n,band:s,lect:a,lvl:lt(),seed:i,rnd:Ve(i),t0:o,speed:1,replay:r,field:[],round:0,phase:"tIn",word:null,typed:"",asked:{},announce:"",bonus:0,mine:[],calls:[],used:new Set,score:{c:0,r:0},steps:[],i:-1,tlog:[],atMic:{kind:"me",n:0,in:!0},avatar:t&&t.avatar||"bizzy",name:t&&t.name||"You"};state.mb=c,c.shown=gs(c);const u=Ke(a).map(m=>m.call),d=J(u.slice(),c.rnd),h=[];let $=0;for(let m=1;m<=fe;m++)h.push({side:"r",k:m,who:Dt[(m-1)%Dt.length]}),h.push({side:"c",k:m,kind:m===fe?"level":!r&&m===fe-1?"drama":m%3===0?"own":"call"});r||(h.push({side:"r",k:fe+1,tb:1,who:["sloane"]}),h.push({side:"c",k:fe+1,tb:1,kind:"vesper"}));const x=xs();for(const m of h)if(m.side==="r")m.w=ne(c,null,{levels:["hard","champ","auto","medium"]});else if(m.kind==="call"){for(let v=0;v<u.length&&!m.w;v++){const A=d[($+v)%d.length];m.w=ne(c,A)}$++,m.w&&(m.cls=Qe(m.w,a))}else if(m.kind==="own")m.w=ne(c,null,{levels:[c.lvl,"auto","medium"]});else if(m.kind==="drama"){const v=a==="11-15"?"French":"Greek";m.w=ne(c,v,{filter:A=>/latin/i.test(String(A.o||""))})||ne(c,v),m.w&&(m.cls=Qe(m.w,a))}else m.kind==="level"?(m.w=x.size?ne(c,null,{filter:v=>x.has(nkey(v.w)),levels:["auto","champ","hard","medium","easy"]}):null,m.mastered=!!m.w,m.w||(m.w=ne(c,null,{levels:["easy","auto"]}))):m.w=ne(c,null,{levels:["hard","champ","auto"]});c.steps=h.filter(m=>m.w),E(c,"start",{lect:a,replay:r,steps:c.steps.length,mastered:!!(h.find(m=>m.kind==="level")||{}).mastered}),p(r?"Team Night against Ravenmere’s second team. Ravenmere spell first.":"Team Night. Ravenmere spell first; then the Circuit."),b(1600,Oe),render()}function E(e,t,n){e.tlog.push(Object.assign({k:t,i:e.i,c:e.score.c,r:e.score.r},n||{}))}function Oe(){const e=l();if(!e||e.mode!=="team"||e.view!=="stage")return;e.i++;const t=e.steps[e.i];return t?(e.st=t,e.word=t.w,e.typed="",e.asked={},e.turnAsks=[],e.tc=null,e.botAsk=null,e.tSp=null,e.tOut="",e.tVerdict=null,e.tlev=null,e.tDrama=null,t.side==="r"?As(e,t):t.kind==="call"?Cs(e,t):t.kind==="drama"?Is(e,t):t.kind==="vesper"?Es(e,t):$n(e,t)):Sn()}function Je(e,t,n,s){let a=0;const o=De(e),i=()=>{if(l()!==e||state.nav!=="mockbee"||e.view!=="stage")return;e.tOut=t.slice(0,++a).toUpperCase().split("").join(" ");let c=null;try{c=document.getElementById("tn-live")}catch{}c?c.textContent=e.tOut:render(),a<t.length?setTimeout(i,_(n/t.length,55,150)/o):setTimeout(()=>{l()===e&&s()},420/o)};b(500,i)}function As(e,t){const n=e.score;let s;if(t.tb)s=!1;else if(e.replay)s=n.r+1<=n.c&&e.rnd()<.62;else{const o=n.r-n.c;s=o<=0?!0:o>=2||t.k===fe?!1:e.rnd()<.7}const a=t.who.map(Dn);e.phase="tRav",e.tSp={rav:a,ok:s},p(a.map(o=>o.name).join(" and ")+(a.length>1?", as a pair, for Ravenmere.":", for Ravenmere.")),B(t.w.w),Je(e,s?t.w.w:ht(t.w.w),1100,()=>{s&&n.r++,e.tVerdict=s,E(e,t.tb?"tbRav":"rav",{ok:s,who:t.who.join("+")});try{sfx(s?"correct":"wrong")}catch{}p(s?"Correct. A point to Ravenmere.":"Not correct. No point to Ravenmere."),render(),b(1300,Oe)}),render()}function Cs(e,t){e.phase="tCall",e.tc={pick:null,cls:t.cls},p("Your call. Listen, ask the Pronouncer anything, then call who takes it."),B(t.w.w),render()}f.tnPick=e=>{const t=l();if(!t||t.phase!=="tCall"||!t.tc)return;const n=Ke(t.lect);e=+e,e>=0&&e<n.length&&(t.tc.pick=e,render())},f.tnSend=()=>{const e=l();if(!e||e.phase!=="tCall"||!e.tc||e.tc.pick==null)return;const t=e.st,n=Ke(e.lect),s=n[e.tc.pick].call,a=s===t.cls;e.calls.push({w:t.w.w,cls:t.cls,call:s,right:a,asks:(e.turnAsks||[]).slice()}),E(e,"call",{w:t.w.w,cls:t.cls,call:s,right:a});const o=n[e.tc.pick][e.lect];if(e.tc.sent=s,o==="you")return $n(e,t,s);Ms(e,t,o,a,s)},f.tnAsk=e=>{const t=l();if(!t||!t.st||t.phase!=="tCall"&&t.phase!=="me"||!K[e])return;const n=t.st.w;if(j(n,e)){if((!(t.turnAsks||[]).includes(e)||e==="say")&&(t.turnAsks=t.turnAsks||[]).push(e),t.asked=Object.assign({},t.asked,{[e]:((t.asked||{})[e]||0)+1}),e==="say"&&(F(),B(n.w)),e==="alt"){const s=kt(n);F(),ee({kind:"tts",text:s&&s.s||n.w,rate:.88})}render(),t.phase==="me"&&ce()}};function Ms(e,t,n,s,a){const o=V(n),i=_(.8+(o.skill-.52)*.4+(s?.05:0),.05,.97),r=e.rnd()<(s?i:i*.55);e.phase="tTeam",e.tSp={bot:o,ok:r,call:a},p(a+" — "+o.name+" spells it for the Circuit."),Je(e,r?t.w.w:ht(t.w.w),o.pace,()=>{r&&e.score.c++,e.tVerdict=r,E(e,"team",{who:n,ok:r,right:s});try{sfx(r?"correct":"wrong")}catch{}p(r?"Correct. A point to the Circuit.":"Not correct. The word was "+t.w.w+"."),render(),b(1400,Oe)}),render()}function $n(e,t,n){e.phase="me",e.typed="",e.asked=e.asked||{},e.tOwn=n?"call":t.kind,e.tlev=t.kind==="level"?{second:!1,misses:0,shown:!1,help:{}}:null,p(t.kind==="level"?e.replay?"The last word is yours.":"Your word.":n?n+" — that one is yours to spell.":"Steady beat: this one is yours to spell.","Your word."),B(t.w.w),render(),ce()}function Os(){const e=l();if(!e||e.phase!=="me"||!e.st)return;const t=e.st,n=t.w,s=e.typed||"",a=sameSpelling(s,n.w),o=e.tlev;if(o&&o.second){if(!a){o.misses++,o.misses>=3&&(o.shown=!0),e.typed="",E(e,"secondMiss",{misses:o.misses});try{sfx("wrong")}catch{}render(),ce();return}return E(e,"level",{ok:!0,second:!0}),Xe(e,!0)}if(We(e.atMic,n,a,s,"team",e.turnAsks||[]),a){E(e,t.kind==="level"?"level":"own",{ok:!0,w:n.w});try{sfx("correct"),burstConfetti(24)}catch{}return Xe(e,!0)}if(o){o.second=!0,e.typed="",E(e,"levelMiss",{w:n.w});try{sfx("wrong")}catch{}p("Second try. Your teammates can help.","Second try."),render(),ce();return}E(e,"own",{ok:!1,w:n.w}),e.phase="meDone",e.meOk=!1,e.meTry=s,e.hold=()=>{if(l()!==e||!e.hold)return;e.hold=null;const r=e.missCard;e.missCard=null;try{r&&r.held&&r.close()}catch{}Xe(e,!1)};try{sfx("wrong")}catch{}render(),et(e)}f.tnLevelOn=()=>{const e=l();!e||e.phase!=="me"||!e.tlev||!e.tlev.shown||(E(e,"level",{ok:!0,shown:!0}),Xe(e,!0))};const be={koi:["Ask Nova","says it twice, slowly"],beaker:["Ask Rafi","the root split"],astro:["Ask Mira","the origin"],snowfox:["Ask Suki","breathe out first"],melody:["Ask Ines","its home language"],samurai:["Ask Kwame","prefix, root and suffix"],scopey:["Ask Theo","definition and sentence"]},Tt=e=>Ie[e.lect].filter(t=>be[t]),Bs=/^(trans|inter|super|under|over|counter|circum|contra|extra|intra|multi|semi|anti|auto|sub|pre|pro|con|com|dis|mis|non|un|re|de|ex|in|im|ad|ob|per)/,Rs=/(ation|ition|tion|sion|ment|ness|able|ible|ance|ence|ious|eous|ous|ive|ity|ure|ism|ist|ize|ise|ful|less|ly|al|er|or|ar|ary|ery)$/;function Ns(e){const t=String(e||"").toLowerCase(),n=(t.match(Bs)||[""])[0],s=(t.match(Rs)||[""])[0];return!n&&!s||n.length+s.length>=t.length-1?"No part to split off: spell it sound by sound.":(n?n+" + ":"")+t.slice(n.length,t.length-s.length).replace(/./g,"▁")+(s?" + "+s:"")}function Ls(e,t){return e==="koi"?"Said twice, slowly.":e==="beaker"||e==="samurai"?Ns(t.w):e==="astro"?"Origin: "+(X(t.o,t.w)||"none on file"):e==="snowfox"?"Breathe out. Then spell it one sound at a time.":e==="melody"?"Home language: "+(ue(t.o)||"none on file"):e==="scopey"?[X(t.d,t.w),t.s?X(t.s,t.w):""].filter(Boolean).join(" — "):""}f.tnHelp=e=>{const t=l();if(!t||t.phase!=="me"||!t.tlev||!t.tlev.second)return;const n=Tt(t),s=n.indexOf(e);s<0||s>t.tlev.misses||(t.tlev.help[e]=Ls(e,t.st.w),E(t,"help",{who:e}),e==="koi"&&(F(),ee({kind:"tts",text:t.st.w.w,rate:.7,gap:500}),ee({kind:"tts",text:t.st.w.w,rate:.7})),render(),ce())};function Xe(e,t){t&&e.score.c++,e.tVerdict=t,e.phase="tAfter",p(t?e.tlev?"Correct. The score is level.":"Correct. A point to the Circuit.":"Not this time. No point to the Circuit."),render(),b(1300,Oe)}function Is(e,t){const n=e.lect,s=n==="11-15"?"samurai":"beaker",a=n==="11-15"?"French":"Greek",o=ye.find(i=>i.call===a)[n];e.phase="tDrama",e.tDrama={step:0,call:"Latin",seat:s},E(e,"drama",{w:t.w.w,origin:ue(t.w.o),first:"Latin",to:s}),p("The captain takes this call himself: Latin, to "+V(s).name+".","The captain calls it."),B(t.w.w),render(),b(2400,()=>{e.tDrama={step:1,call:"Latin",seat:s,ask:j(t.w,"org")},p("The captain asks the Pronouncer the language of origin."),render(),b(2400,()=>{e.tDrama={step:2,call:a,seat:o},E(e,"recall",{call:a,to:o});const i=V(o);e.tSp={bot:i,ok:!0,call:a},p("Changed call: "+a+", to "+i.name+"."),Je(e,t.w.w,i.pace,()=>{e.score.c++,e.tVerdict=!0,E(e,"dramaRight",{who:o});try{sfx("correct")}catch{}p("Correct. A point to the Circuit."),render(),b(1400,Oe)}),render()})})}function Es(e,t){const n=V("goldlegend");e.phase="tTeam",e.tSp={bot:n,ok:!0,call:"Tiebreaker"},e.botAsk=["def","org","sent"].map(s=>({k:s,label:K[s],answer:j(t.w,s)||"none on file"})),E(e,"tiebreak",{to:"goldlegend",asks:e.botAsk.map(s=>s.k)}),p("The tiebreaker. The captain calls it to Vesper.","The tiebreaker."),B(t.w.w),render(),b(700+3*450,()=>Je(e,t.w.w,n.pace,()=>{e.score.c++,e.tVerdict=!0,E(e,"won",{});try{sfx("correct")}catch{}p("Correct. The Circuit wins."),render(),b(1700,Sn)}))}function Sn(){const e=l();if(!e||e.mode!=="team"||e.view==="result")return;e.view="result",e.phase="over",e.clock=null;const t=e.score,n=e.mine.filter(d=>d.kind==="team"),s=n.filter(d=>d.ok).length,a=e.calls.filter(d=>d.right).length,o=n.length+e.calls.length;e.merit=o?(s+a)/o:0;let i=0;o>=4&&e.merit>=.7&&(i=addCoins("contest")||0),e.contest=i,e.pay=(e.bonus||0)+i,e.won=t.c>t.r,e.margin=t.c-t.r,E(e,"result",{won:e.won,margin:e.margin});try{save()}catch{}try{e.won&&(burstConfetti(120),sfx("win"))}catch{}const c=[];n.filter(d=>!d.ok).forEach(d=>{c.indexOf(d.w)<0&&c.push(d.w)});const u={place:e.won?1:2,of:2,words:n.map(d=>({w:d.w,ok:d.ok,asks:(d.asks||[]).length})),missed:c,levelMiss:e.tlog.some(d=>d.k==="levelMiss"),calls:{right:a,of:e.calls.length,list:e.calls.map(d=>({w:d.w,call:d.call,right:d.right,answer:d.cls}))},replay:e.replay,score:{circuit:t.c,ravenmere:t.r},margin:e.margin,band:e.band,lectern:e.lect,seed:e.seed,mastered:!!(e.steps.find(d=>d.kind==="level")||{}).mastered,log:e.tlog.map(d=>Object.assign({},d))};e.report=u,xt(()=>window.SB_CIRCUIT&&typeof SB_CIRCUIT.onTeamNight=="function"&&SB_CIRCUIT.onTeamNight(u)),render()}function Vs(e){const t=e&&e.circ&&e.circ.act||"meadow";if(F(),Be(e),Q){try{Q.destroy()}catch{}Q=null}state.mb=null,Object.assign(state,{nav:"trail",screen:"app",trailView:"act",trailAct:t,trailActCrs:"honey",trailCourse:"honey",trailStop:null,tq:null}),render()}(function(){try{if(!document.createElement||document.getElementById("mb-circ-css"))return;const t=document.createElement("style");t.id="mb-circ-css",t.textContent=`
+  .sb-stage.mb-stage.mb-venue{background-position:100% 50%,center}
+  .mb-st.mb-venue{background-position:100% 50%}
+  .sb-stage.mb-stage.mb-dark{background-color:#07040F}
+  .sb-stage.mb-stage.mb-dark::after,.mb-st.mb-dark::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(ellipse at 50% 38%,rgba(10,6,24,.42),rgba(4,2,10,.86))}
+  .sb-stage.mb-stage.mb-flash::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:rgba(236,240,255,.5);animation:mb-flash .9s ease-out both}
+  @keyframes mb-flash{0%{opacity:0}8%{opacity:1}22%{opacity:.15}30%{opacity:.75}100%{opacity:0}}
+  @media (prefers-reduced-motion:reduce){.sb-stage.mb-stage.mb-flash::after{animation:none;opacity:0}}
+  :root[data-motion="off"] .sb-stage.mb-stage.mb-flash::after{animation:none;opacity:0}
+  .mb-botask{margin-top:7px;text-align:left}
+  .mb-botask-h{font-family:var(--mono,monospace);font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--mb-dim)}
+  .mb-headtag{font-style:normal;font-weight:800;color:var(--mb-gold)}
+  .mb-lobby .mb-card.head{border-color:rgba(240,180,41,.6);box-shadow:0 0 0 2px rgba(240,180,41,.18)}
+  .tn-night{display:flex;flex-direction:column;align-items:center;gap:10px;width:min(760px,100%);margin:0 auto}
+  .tn-score{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+  .tn-team{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 10px;border-radius:14px;background:var(--mb-panel);border:1px solid var(--mb-line);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  .tn-team.r{justify-content:flex-end}
+  .tn-faces{display:flex;min-width:0;overflow:hidden}
+  .tn-faces>*{flex-shrink:0;line-height:0;margin-right:-6px}
+  .tn-f{line-height:0;border-radius:50%}
+  .tn-f.now{box-shadow:0 0 0 2px var(--mb-gold);position:relative;z-index:1}
+  .tn-name{font-family:var(--mono,monospace);font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--mb-dim);white-space:nowrap}
+  .tn-pts{font-family:var(--display);font-weight:800;font-size:24px;color:var(--mb-ink);font-variant-numeric:tabular-nums}
+  .tn-faces2{display:flex;gap:4px}
+  .tn-calls{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:7px;width:100%;margin-top:4px}
+  .tn-callb{display:grid;grid-template-columns:24px 1fr;grid-template-rows:auto auto;column-gap:7px;align-items:center;text-align:left;min-height:48px;padding:6px 10px;border-radius:14px;cursor:pointer;
+    color:var(--mb-ink);background:rgba(20,12,38,.7);border:1.5px solid var(--mb-line)}
+  .tn-callb b{font-family:var(--display);font-weight:800;font-size:13.5px;line-height:1.15}
+  .tn-callb i{grid-column:2;font-style:normal;font-size:11.5px;color:var(--mb-dim)}
+  .tn-callb .tn-k{grid-row:1 / span 2;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;font-family:var(--mono,monospace);font-size:11px;font-weight:800;color:#3A2504;background:rgba(240,180,41,.75)}
+  .tn-callb.on{border-color:var(--mb-gold);box-shadow:0 0 0 3px rgba(240,180,41,.25);background:linear-gradient(160deg,rgba(84,58,16,.92),rgba(28,16,48,.88))}
+  .tn-help{display:flex;flex-wrap:wrap;gap:7px;margin-top:6px}
+  .tn-help .mb-ask{flex-direction:column;align-items:flex-start;gap:1px;min-height:48px;border-radius:14px;text-align:left}
+  .tn-help .mb-ask i{font-style:normal;font-size:11px;color:var(--mb-dim)}
+  .tn-help .mb-ask[disabled]{opacity:.45;cursor:default}
+  .tn-answer{margin-top:7px;font-size:14px;font-weight:700;color:var(--mb-ink)}
+  .tn-answer b{font-family:var(--display);letter-spacing:.04em;color:var(--mb-gold)}
+  .tn-hom{color:#E9DCFF}
+  .sb-stage.mb-venue .mb-playin{justify-content:safe center}
+  .mb-hall-lobby .mb-lvlrow{align-self:center;padding:4px 6px 4px 12px;border-radius:99px;color:var(--mb-ink);background:var(--mb-panel)}
+  .mb-hall-lobby .mb-field-h,.tn-lobby .mb-field-h{align-self:center;padding:5px 12px;border-radius:99px;color:var(--mb-ink);background:var(--mb-panel);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  .tn-side{display:flex;flex-direction:column;gap:7px;min-width:0}
+  .tn-sides{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .tn-lobby .tn-side .mb-cards{grid-template-columns:1fr;gap:6px}
+  .tn-lobby .mb-card.tn-card{flex-direction:row;text-align:left;align-items:center;padding:6px 9px;gap:8px}
+  .tn-lobby .mb-card.tn-card .mb-note{font-size:11px}
+  .tn-lobby .mb-card.bench{border-style:dashed}
+  .tn-rules{max-width:70ch;padding:9px 14px;border-radius:14px;color:var(--mb-ink);background:var(--mb-panel);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  .mb-submit[disabled]{opacity:.5;cursor:default}
+  @media (max-width:640px){
+    .tn-lobby .mb-card.tn-card .mb-card-in>b{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+    .tn-lobby .mb-card.tn-card .mb-note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .tn-lobby .tn-side.r .mb-note{display:none}
+    .tn-lobby .mb-card.tn-card{padding:4px 8px;gap:7px}
+    .sb-stage.mb-venue .mb-title{font-size:15px;letter-spacing:0}
+    .tn-lobby .mb-card-face img,.tn-lobby .mb-card-face svg{width:30px!important;height:30px!important}
+    .tn-night.calling .mb-ann,.tn-night.calling .tn-call .mb-truth{display:none}
+    .tn-night{gap:7px}.tn-team{padding:4px 8px}
+    .tn-rules{font-size:12px;line-height:1.4;padding:7px 10px}
+    .tn-calls{grid-template-columns:1fr 1fr}
+    .tn-pts{font-size:20px}
+    .tn-faces>*:nth-child(n+4){display:none}
+  }`,document.head.appendChild(t)}catch{}})();const M=e=>e?e.kind==="me"?l()&&l().name||"You":e.kind==="player"?e.name:e.bot.name:"",xn=e=>String(e||"?").trim().split(/\s+/).map(t=>t[0]||"").join("").slice(0,2).toUpperCase()||"?";function ve(e,t){return e?e.kind==="me"||e.kind==="player"&&e.profile?window.SB_AVATAR?SB_AVATAR(l().avatar,t):"":e.kind==="player"?`<span class="mb-init" style="width:${t}px;height:${t}px;font-size:${Math.round(t*.38)}px">${esc(xn(e.name))}</span>`:window.SB_AVATAR?SB_AVATAR(Y(e.bot),t):"":""}const At=()=>!!(window.SGUI&&typeof SGUI.stage=="function");function se(e){const t='<div class="mb-in mb-playin">'+(e.play||"")+"</div>",n=e.controls?'<div class="mb-in mb-ctlin">'+e.controls+"</div>":"",s=e.cls?" "+e.cls:"";if(At())try{return SGUI.stage({plate:e.plate,name:"mockbee",cls:"mb-stage"+s,region:!1,label:e.label||"Mock Spelling Bee",hud:e.hud,play:t,controls:n})}catch{}return setTimeout(An,0),`<div class="mb-st${s}" style="--mb-plate:url('${e.plate}')">
+      <div class="mb-st-hud"><div class="mb-st-l">${e.hud.left||""}</div><div class="mb-st-c">${e.hud.center||""}</div><div class="mb-st-r">${e.hud.right||""}</div></div>
+      <div class="mb-st-play">${t}</div>
+      <div class="mb-st-ctrl">${n}</div></div>`}const Ze=()=>!!(window.SGUI&&typeof SGUI.miss=="function"&&At());function et(e){if(!Ze()||l()!==e||e.phase!=="meDone"||!e.hold||state.nav!=="mockbee")return;const t=document.querySelector(".sb-stage")||document.body,n=()=>{try{typeof _toastVsMiss=="function"&&_toastVsMiss()}catch{}};if(e.missCard&&e.missCard.held){document.body.contains(e.missCard.el)||t.appendChild(e.missCard.el),n();return}e.missCard=SGUI.miss(t,e.word,e.meTry||"",{onContinue:()=>{l()===e&&e.hold&&e.hold()}}),n();const s=setInterval(()=>{if(!e.missCard)return clearInterval(s);(l()!==e||state.nav!=="mockbee")&&(clearInterval(s),Be(e))},400)}function Be(e){if(!e||!e.missCard)return;const t=e.missCard;e.missCard=null,e.hold=null;try{t.held&&t.close()}catch{}}let Q=null;const Ds=()=>{try{return matchMedia("(pointer:coarse)").matches}catch{return!1}},ae=()=>!!(window.SGUI&&typeof SGUI.keys=="function")&&Ds();function tt(e){return e?e.phase==="me"?{id:"mb-in",get:()=>e.typed||"",set:t=>{e.typed=t},go:()=>f.mbSpell()}:e.phase==="practice"&&e.practice?{id:"mb-prac-in",get:()=>e.practice.typed||"",set:t=>{e.practice.typed=t},go:()=>f.mbPracSkip()}:e.phase==="written"&&e.wr?{id:"mb-in",get:()=>e.wr.typed||"",set:t=>{e.wr.typed=t},go:()=>f.mbWrGo()}:e.phase==="bolt"&&e.bolt?{id:"mb-in",get:()=>e.bolt.typed||"",set:t=>{e.bolt.typed=t},go:()=>f.mbBoltGo()}:null:null}function Tn(){if(Q){try{Q.destroy()}catch{}Q=null}const e=l();if(!e||state.nav!=="mockbee"||e.view!=="stage"||!ae())return;const t=tt(e),n=document.getElementById("mb-keys");if(!t||!n)return;const s=()=>{try{const a=document.getElementById(t.id);a&&(a.value=t.get())}catch{}};Q=SGUI.keys(n,{touch:!0,physical:!1,onKey:a=>{tt(l())&&t.get().length<40&&(t.set(t.get()+a),s())},onBack:()=>{t.set(t.get().slice(0,-1)),s()},onEnter:()=>t.go()})}const nt=()=>ae()?' readonly inputmode="none"':"",Ct=()=>ae()?'<div id="mb-keys" class="mb-keys"></div>':"",oe=()=>{try{const e=de(l());return e?"app-art/map-"+e.act+"-pano.webp":It}catch{return It}},we=e=>de(e)?["mb-venue",e.dark?"mb-dark":"",e.flash?"mb-flash":"",e.mode==="team"?"mb-team":""].filter(Boolean).join(" "):"";function An(){try{const e=document.querySelector(".mb-st");if(!e||state.nav!=="mockbee")return;e.style.height="";const t=e.getBoundingClientRect(),n=t.height/(e.offsetHeight||t.height)||1,s=t.top+window.scrollY;let a=0;const o=document.querySelector(".sb-tabbar");o&&getComputedStyle(o).display!=="none"&&(a=o.getBoundingClientRect().height);const i=window.innerHeight-s-a-10;e.style.height=Math.max(420,i/n)+"px"}catch{}}try{window.addEventListener("resize",()=>setTimeout(An,60))}catch{}const st=()=>{try{if(window.SB_LEVEL&&typeof SB_LEVEL.chip=="function")return SB_LEVEL.chip("mockbee","Level")}catch{}const t=(active()||{}).mbDiff||"auto",n=["auto","easy","medium","hard","champ"];return`<button class="mb-lvl" data-act="mbSetDiff" data-arg="${n[(n.indexOf(t)+1)%n.length]}" aria-label="Word level: ${me[t]}. Tap to change.">${me[t]} ▾</button>`};function Cn(){const e=l()||{},t=$e(),n=active()||{},s=Z(n),a=W[s],o=e.mode||"bee",i=[["bee","Bee",a.rivals+" rivals at your level. Sudden death after round "+_t[a.rounds-1].toLowerCase()+"."],["champ","Champ","A written list, the meanings, a lightning round — and Finals words."],["family","Family Bee night","2–4 players on one device. Pass it round."]],r=a.ids.map(V),c=`<div class="mb-lobby">
+        <div class="mb-modes" role="radiogroup" aria-label="Kind of bee">${i.map(([d,h,$])=>`<button class="mb-mode${o===d?" on":""}" role="radio" aria-checked="${o===d}" data-act="mbMode" data-arg="${d}">
+            <b>${h}</b><span>${esc($)}</span></button>`).join("")}</div>
+        ${o==="bee"?`<div class="mb-lvlrow mb-narrow">Word level ${st()}</div>`:""}
+        <div class="mb-field-h">${o==="champ"?"The field — Finals words tonight":"The field"}</div>
+        <div class="mb-cards">${r.map(d=>`<div class="mb-card">
+          <span class="mb-card-face">${window.SB_AVATAR?SB_AVATAR(Y(d),48):""}</span>
+          <span class="mb-card-in"><b>${esc(d.name)}<i>${d.age}</i></b><span class="mb-note">${esc(d.note)}</span></span></div>`).join("")}</div>
+      </div>`,u=`<div class="mb-go-row"><button data-act="mbStart" class="mb-go">${iconSVG("crown",17)} Take the stage</button></div>`;return`<div class="mb-wrap">${se({plate:oe(),hud:{left:'<button data-act="mbQuit" class="mb-back">← Play</button>',center:`<span class="sg-st-title mb-ttl"><span class="mb-title">Mock <span class="mb-wide">Spelling </span>Bee</span>${o==="bee"?'<span class="mb-wide"> '+st()+"</span>":""}</span>`,right:`<span class="mb-rec">${t.played?(t.wins||0)+" won · best "+Ce(t.best||a.rivals+1):a.rivals+1+" spellers"}</span>`},play:c,controls:u})}</div>`}const Mt=["","I","II","III","IV","V","VI","VII","VIII","IX"],Ps=e=>String(e||"").charAt(0).toUpperCase()+String(e||"").slice(1);function _s(){const e=l(),t=e.circ,n=P[t.act],s=active()||{},a=(ie[Z(s)]||ie["8-10"])[n.n]||[],o=n.head,i=`<div class="mb-lobby mb-hall-lobby">
+        <div class="mb-field-h">Round ${Mt[n.n]} of the Bee Circuit · ${a.length+1} spellers</div>
+        <div class="mb-lvlrow mb-narrow">Word level ${st()}</div>
+        <div class="mb-cards">${a.map(V).map(c=>`<div class="mb-card${o.indexOf(c.id)>=0?" head":""}">
+          <span class="mb-card-face">${window.SB_AVATAR?SB_AVATAR(Y(c),48):""}</span>
+          <span class="mb-card-in"><b>${esc(c.name)}<i>${c.age}</i></b><span class="mb-note">${o.indexOf(c.id)>=0?'<em class="mb-headtag">Headlining</em> ':""}${esc(c.note)}</span></span></div>`).join("")}</div>
+      </div>`,r=`<div class="mb-go-row"><button data-act="mbStart" class="mb-go">${iconSVG("crown",17)} Take the stage</button></div>`;return`<div class="mb-wrap">${se({plate:oe(),cls:we(e),label:"Bee Hall, "+n.venue,hud:{left:'<button data-act="mbQuit" class="mb-back">← Map</button>',center:`<span class="sg-st-title mb-ttl"><span class="mb-title">${esc(Ps(n.venue))}</span><span class="mb-wide"> ${st()}</span></span>`,right:`<span class="mb-rec"><span class="mb-wide">Bee </span>Hall ${Mt[n.n]}</span>`},play:i,controls:r})}</div>`}const Ot=(e,t)=>e==="you"?t&&t.name||"you":(V(e)||{}).name||"",Mn=(e,t)=>ye.filter(n=>n[t]===e).map(n=>n.call).join(" · ");function at(e,t,n,s){return`<div class="mb-card tn-card${s?" "+s:""}"><span class="mb-card-face">${e}</span><span class="mb-card-in"><b>${esc(t)}</b><span class="mb-note">${esc(n)}</span></span></div>`}function qs(){const e=l(),t=active()||{},n=kn(Z(t)),s=!!(e.circ&&e.circ.replay),a=(u,d)=>window.SB_AVATAR?SB_AVATAR(u,d||34):"",o=[at(a(t.avatar||"bizzy"),t.name||"You","the caller · "+Mn("you",n))].concat(Ie[n].map(u=>at(a(Y(V(u))),V(u).name,Mn(u,n)||"the tiebreaker"))).concat([at(a(Y(V("comet"))),"Dax","captain, from the bench","bench")]),i=ke.map(u=>at(a(Ee(u)),u.name,u.tell)),r=`<div class="mb-lobby tn-lobby">
+        <p class="mb-fam-note tn-rules">${s?"Ravenmere’s second team. ":""}A point a word, Ravenmere first. You are the caller: ask the Pronouncer, then call who takes each word — it can change until you send it. Every third word is yours.</p>
+        <div class="tn-sides"><div class="tn-side c"><div class="mb-field-h">The Circuit</div><div class="mb-cards">${o.join("")}</div></div>
+        <div class="tn-side r"><div class="mb-field-h">Ravenmere</div><div class="mb-cards">${i.join("")}</div></div></div>
+      </div>`,c=`<div class="mb-go-row"><button data-act="mbStart" class="mb-go">${iconSVG("users",17)} Start Team Night</button></div>`;return`<div class="mb-wrap">${se({plate:oe(),cls:we(e),label:"Team Night",hud:{left:'<button data-act="mbQuit" class="mb-back">← Map</button>',center:'<span class="sg-st-title mb-ttl"><span class="mb-title">Team Night</span></span>',right:`<span class="mb-rec">${s?"Second team":'<span class="mb-wide">vs </span>Ravenmere'}</span>`},play:r,controls:c})}</div>`}function Fs(e){const t=(o,i)=>window.SB_AVATAR?SB_AVATAR(o,i||26):"",n=e.tSp||{},s=[t(e.avatar)].concat(Ie[e.lect].map(o=>`<span class="tn-f${n.bot&&n.bot.id===o?" now":""}">${t(Y(V(o)))}</span>`)),a=ke.map(o=>`<span class="tn-f${n.rav&&n.rav.some(i=>i.id===o.id)?" now":""}">${t(Ee(o))}</span>`);return`<div class="tn-score" role="group" aria-label="Score: the Circuit ${e.score.c}, Ravenmere ${e.score.r}">
+      <div class="tn-team c"><span class="tn-faces">${s.join("")}</span><span class="tn-name">Circuit</span><b class="tn-pts">${e.score.c}</b></div>
+      <div class="tn-team r"><b class="tn-pts">${e.score.r}</b><span class="tn-name">Ravenmere</span><span class="tn-faces">${a.join("")}</span></div></div>`}function Bt(e){const t=e.st&&e.st.w||{},n=e.asked||{},s=je(t),a=["def","ps","org","sent","alt"].filter(i=>n[i]&&s.indexOf(i)>=0).map(i=>`<div><b>${K[i]}.</b> ${esc(i==="alt"?j(t,i).replace(/^said$/,"said aloud"):j(t,i))}</div>`).join(""),o=e.lect==="11-15"&&n.def&&gt(t)?'<div class="tn-hom"><b>Pronouncer.</b> It sounds like another word.</div>':"";return`<div class="mb-chair" role="group" aria-label="Ask the Pronouncer">${Ge.filter(i=>s.indexOf(i[0])>=0).map(([i,r,c])=>`<button data-act="mbAsk" data-arg="${i}" class="mb-ask${n[i]?" on":""}" data-q="${i}">${iconSVG(c,15)}<span>${r}</span></button>`).join("")}</div>
+      ${a||o?`<div class="mb-answers">${a}${o}</div>`:""}`}function Gs(e){const t=e.st||{},n=e.tSp||{},s=(i,r)=>window.SB_AVATAR?SB_AVATAR(i,r||64):"",a=i=>new Array(Math.max(1,i)).fill("X").join(" "),o=e.tVerdict==null?"":`<div class="mb-truth">${e.tVerdict?"Correct":"Not correct"}</div>`;if(e.phase==="tIn")return'<div class="mb-mic idle"><div class="mb-mic-in"><span class="mb-mic-name">The hall settles…</span></div></div>';if(e.phase==="tRav"||e.phase==="tTeam"||e.phase==="tDrama"&&e.tDrama&&e.tDrama.step===2){const i=n.rav?n.rav.map(u=>s(Ee(u))).join(""):n.bot?s(Y(n.bot)):"",r=n.rav?n.rav.map(u=>u.name).join(" and ")+" · Ravenmere":n.bot?n.bot.name+" · the Circuit"+(n.call?" · "+esc(n.call):""):"";return`<div class="mb-mic ${e.tVerdict!=null?e.tVerdict?"ok":"no":""}"><span class="mb-mic-face tn-faces2">${i}</span>
+        <div class="mb-mic-in"><span class="mb-mic-name">${esc(r)}</span>
+          <div class="mb-letters"><span class="mb-l-ghost" aria-hidden="true">${a((t.w&&t.w.w||"").length+1)}</span><span class="mb-l-live" id="tn-live">${e.tOut||""}</span>${e.tOut?"":'<span class="mb-thinking">thinking…</span>'}</div>
+          ${e.botAsk&&n.bot?On({bot:n.bot},e.botAsk):""}${o}</div></div>`}if(e.phase==="tDrama"){const i=e.tDrama||{},r=V("comet");return`<div class="mb-mic"><span class="mb-mic-face">${s(Y(r))}</span><div class="mb-mic-in"><span class="mb-mic-name">Dax · captain</span>
+        <div class="mb-truth" data-live-prompt>${i.step===0?"Call: "+esc(i.call)+", to "+esc(Ot(i.seat,e)):"Language of origin, please."}</div>
+        ${i.step===1?`<div class="mb-answers"><div><b>Origin.</b> ${esc(i.ask||"none on file")}</div></div>`:""}</div></div>`}if(e.phase==="tCall"){const i=Ke(e.lect),r=e.tc&&e.tc.pick;return`<div class="mb-mic me tn-call"><div class="mb-mic-in">
+        <span class="mb-mic-name">Your call</span>
+        <div class="mb-truth" data-live-prompt="${escA("Your call. Listen, ask the Pronouncer, then call who takes it.")}">Who takes this word?</div>
+        ${Bt(e)}
+        <div class="tn-calls" role="radiogroup" aria-label="Your call">${i.map((c,u)=>`<button class="tn-callb${r===u?" on":""}" role="radio" aria-checked="${r===u}" data-act="tnPick" data-arg="${u}">
+          <span class="tn-k">${u+1}</span><b>${esc(c.call)}</b><i>${esc(Ot(c[e.lect],e))}</i></button>`).join("")}</div></div></div>`}if(e.phase==="me"||e.phase==="meDone"||e.phase==="tAfter"){const i=e.tlev,r=i?i.second?"Second try":"Your word":e.tOwn==="call"?"Your word · "+esc(e.tc&&e.tc.sent||""):"Steady beat · your word",c=i&&i.second&&e.phase==="me"?`<div class="tn-help" role="group" aria-label="Your teammates' help">${Tt(e).map((d,h)=>`<button class="mb-ask${i.help[d]?" on":""}" data-act="tnHelp" data-arg="${d}"${h>i.misses?" disabled":""}>${esc(be[d][0])}<i>${esc(be[d][1])}</i></button>`).join("")}</div>
+        ${Object.keys(i.help).length?`<div class="mb-answers">${Tt(e).filter(d=>i.help[d]).map(d=>`<div><b>${esc(V(d).name)}.</b> ${esc(i.help[d])}</div>`).join("")}</div>`:""}
+        ${i.shown?`<div class="tn-answer" data-live-prompt>The word is <b>${esc(t.w.w)}</b>. Continue, and the score is level.</div>`:""}`:"",u=e.phase==="tAfter";return`<div class="mb-mic me${u?e.tVerdict?" ok":" no":""}"><span class="mb-mic-face">${s(e.avatar)}</span>
+        <div class="mb-mic-in"><span class="mb-mic-name">${esc(e.name)} · ${r}</span>
+          ${u?`<div class="mb-truth">${e.tVerdict?"Correct":"The word was <b>"+esc(t.w.w)+"</b>"}</div>`:`<div class="mb-truth" data-live-prompt="${escA("Your turn, "+e.name+". Listen, then spell the word.")}">Listen, ask, then spell it.</div>`}
+          ${c}</div></div>`}return'<div class="mb-mic idle"><div class="mb-mic-in"><span class="mb-mic-name">…</span></div></div>'}function js(e){return e.phase==="tCall"?`<div class="mb-go-row"><button data-act="mbSay" class="mb-hear">${iconSVG("volume",16)} Again</button>
+      <button data-act="tnSend" class="mb-submit"${e.tc&&e.tc.pick!=null?"":" disabled"}>Send it →</button></div>`:e.phase==="me"?e.tlev&&e.tlev.shown?'<div class="mb-go-row"><button data-act="tnLevelOn" class="mb-go">Continue →</button></div>':ae()?Ct():(e.tlev&&e.tlev.second?"":Bt(e))+ot(e):e.phase==="meDone"&&e.hold?Ze()?"":'<div class="mb-go-row"><button data-act="mbGoOn" class="mb-submit">Continue →</button></div>':`<div class="mb-go-row"><span class="mb-watching">${e.phase==="tRav"?"Ravenmere spell":"Team Night"}</span></div>`}function Ws(){const e=l(),t=e.steps.length,n=Math.max(0,e.i)+1;setTimeout(()=>{Tn(),e.phase==="meDone"&&e.hold&&et(e)},0);const s=ae()&&e.phase==="me"&&!(e.tlev&&e.tlev.shown)?`<div class="mb-touchchair">${e.tlev&&e.tlev.second?"":Bt(e)}${ot(e)}</div>`:"",a=`<div class="tn-night${e.phase==="tCall"?" calling":""}">${Fs(e)}
+        <div class="mb-centre"><div class="mb-ann"><span class="mb-ann-ic">${iconSVG("volume",15)}</span><p>${esc(e.announce||"")}</p></div>
+        <div class="mb-podium">${Gs(e)}</div>${s}</div></div>`;return`<div class="mb-wrap">${se({plate:oe(),cls:we(e),label:"Team Night",hud:{left:'<button data-act="mbQuit" class="mb-back">← Leave</button>',center:`<span class="sg-st-title mb-ttl"><span class="mb-round"><span class="mb-wide">Team Night · </span>Round ${Math.min(Math.ceil(n/2),Math.ceil(t/2))} of ${Math.ceil(t/2)}</span></span>`,right:`<span class="mb-rec">${e.score.c} – ${e.score.r}</span>`},play:a,controls:js(e)})}</div>`}function Us(){const e=l(),t=e.mine.filter(r=>r.kind==="team"),n=e.calls.filter(r=>r.right).length,s=r=>`<span class="mb-wchip ${r.ok?"ok":"no"}">${esc(r.w)}</span>`,a=`<div class="mb-result${e.won?" won":""}">
+        <span class="mb-result-face">${window.SB_AVATAR?SB_AVATAR(e.avatar,92):""}</span>
+        <h2 data-live-prompt>${e.won?"The Circuit wins, "+e.score.c+" to "+e.score.r+".":"Ravenmere win, "+e.score.r+" to "+e.score.c+"."}</h2>
+        <p>${e.replay?"Against Ravenmere’s second team.":"Team Night at the Grand Marquee."}</p>
+        <div class="mb-recap">
+          <div class="mb-rc-h">Your words: ${t.filter(r=>r.ok).length} of ${t.length} right first time</div>
+          ${t.length?`<div class="mb-wchips">${t.map(s).join("")}</div>`:""}
+          <div class="mb-rc-h">Your calls: ${n} of ${e.calls.length} right</div>
+          ${e.calls.length?`<div class="mb-wchips">${e.calls.map(r=>`<span class="mb-wchip ${r.right?"ok":"no"}">${esc(r.call)}${r.right?"":" · "+esc(r.cls)}</span>`).join("")}</div>`:""}
         </div>
-      </div></div>`;
-  }
-  /* ---- a rival's meaning question, with the child's own thirty seconds ----
-     The word is spoken and all four choices are on the board, exactly as on the
-     child's own turn. Nothing is graded: this is the meaning-round twin of the
-     write-it-down window in the spelling round. */
-  function vocPracUI() {
-    const g = mb(); const pr = g.vprac, q = g.vq; if (!pr || !q) return '';
-    const s = pr.forBot;
-    const left = Math.max(0, Math.ceil((pr.deadline - Date.now()) / 1000));
-    return `<div class="mb-mic practice">
-      <span class="mb-mic-face">${window.SB_AVATAR ? SB_AVATAR(s.bot.id, 74) : ''}</span>
-      <div class="mb-mic-in">
-        <span class="mb-mic-name">${esc(s.bot.name)} is up next · number ${s.n}</span>
-        <div class="mb-vword">${esc(q.w.w)}
-          <button data-act="mbSay" class="mb-hear mb-vhear">${iconSVG('volume', 16)} Hear it</button></div>
-        <div class="mb-prac-row">
-          <span class="mb-prac-note">Pick one before ${esc(s.bot.name)} answers — good practice, nothing counts.</span>
-          <span class="mb-countdown" id="mb-vcount">${left}s</span>
-        </div>
-        <div class="mb-vopts">
-          ${q.choices.map((c, i) => `<button class="mb-vopt${pr.pick === c ? ' picked' : ''}"
-            ${pr.pick == null ? `data-act="mbVPracPick" data-arg="${i}"` : ''}>
-            <span class="mb-vletter">${String.fromCharCode(65 + i)}</span><span>${esc(c)}</span></button>`).join('')}
-        </div>
-        <button data-act="mbVPracSkip" class="mb-submit" style="align-self:flex-start">${esc(s.bot.name)}, answer it &rarr;</button>
-      </div></div>`;
-  }
-  /* ---- the rival answering ----
-     Their pick is shown as a letter, the way a bee answers aloud ("B, please"),
-     and once it lands the board marks the right one — with the child's own
-     choice beside it, so a rival's turn teaches something either way. */
-  function vocBotUI() {
-    const g = mb(); const s = g.atMic, q = g.vq;
-    if (!s || !q || s.kind === 'me') return '';
-    const i = g.vPick == null ? -1 : q.choices.indexOf(g.vPick);
-    const done = i >= 0;
-    const lp = g.lastVPrac;
-    return `<div class="mb-mic${done ? (g.vPick === q.answer ? ' ok' : ' no') : ''}">
-      <span class="mb-mic-face">${window.SB_AVATAR ? SB_AVATAR(s.bot.id, 74) : ''}</span>
-      <div class="mb-mic-in">
-        <span class="mb-mic-name">${esc(s.bot.name)} · ${s.bot.age} · number ${s.n}</span>
-        <div class="mb-vword">${esc(q.w.w)}</div>
-        <div class="mb-letters">
-          <span class="mb-l-ghost" aria-hidden="true">X</span>
-          <span class="mb-l-live">${done ? String.fromCharCode(65 + i) : ''}</span>
-          ${done ? '' : '<span class="mb-thinking">thinking…</span>'}
-        </div>
-        <div class="mb-vopts">
-          ${q.choices.map((c, k) => {
-            const right = done && c === q.answer, theirs = done && c === g.vPick && c !== q.answer;
-            return `<button class="mb-vopt small${right ? ' right' : theirs ? ' wrong' : ''}${lp && lp.pick === c ? ' mine' : ''}">
-              <span class="mb-vletter">${String.fromCharCode(65 + k)}</span><span>${esc(c)}</span></button>`;
-          }).join('')}
-        </div>
-        ${lp ? `<div class="mb-prac-fb ${lp.correct ? 'ok' : 'no'}">You picked ${esc(lp.pick.slice(0, 40))}${lp.pick.length > 40 ? '…' : ''} — ${lp.correct ? 'you had it too.' : 'not that one.'}</div>` : ''}
-      </div></div>`;
-  }
-  /* ---- the spell-off ----
-     One input, one clock, and a running count. The rivals are not shown racing:
-     their scores land at the bell, because eleven bars ticking at once is noise
-     and the child has ninety seconds of their own to spend. */
-  function boltUI() {
-    const g = mb();
-    if (g.phase === 'boltIn') return `<div class="mb-mic mb-bolt">
-      <div class="mb-mic-in" style="align-items:center;text-align:center">
-        <div class="mb-bolt-big">90</div>
-        <div class="mb-mic-name">The spell-off — get ready</div></div></div>`;
-    if (g.phase === 'boltDone') {
-      const b = g.boltBoard || [];
-      return `<div class="mb-mic mb-bolt">
-        <div class="mb-mic-in">
-          <span class="mb-mic-name">Time. The spell-off board.</span>
-          <div class="mb-boltboard">${b.map((r, i) => `<div class="mb-brow${r.me ? ' me' : ''}${i === b.length - 1 ? ' last' : ''}">
-            <span class="mb-brank">${i + 1}</span><span class="mb-bname">${esc(r.name)}</span>
-            <span class="mb-bscore">${r.score}</span></div>`).join('')}</div>
-        </div></div>`;
-    }
-    const b = g.bolt || {}; const w = (g.words || [])[(b.i || 0) % Math.max(1, (g.words || []).length)] || {};
-    return `<div class="mb-mic mb-bolt">
-      <div class="mb-mic-in">
-        <div class="mb-bolt-top">
-          <span class="mb-bolt-clock" id="mb-bolt-clock">90s</span>
-          <span class="mb-bolt-score">${b.got || 0} spelled</span>
-        </div>
-        <div class="mb-controls"><button data-act="mbSay" class="mb-hear">${iconSVG('volume', 18)} Hear it again</button></div>
-        <div class="mb-spellrow">
-          <input class="mb-input" id="mb-in" autocomplete="off" autocapitalize="off" spellcheck="false"
-            placeholder="spell it — Enter for the next" value="${escA(b.typed || '')}" oninput="callAct('mbBoltType',this.value)"
-            onkeydown="if(event.key==='Enter'){event.preventDefault();callAct('mbBoltGo');}">
-          <button data-act="mbBoltGo" class="mb-submit">Next →</button>
-        </div>
-        <div class="mb-bolt-trail">${(b.done || []).slice(-7).map(d =>
-          `<span class="mb-bt ${d.ok ? 'ok' : 'no'}">${esc(d.w)}</span>`).join('')}</div>
-      </div></div>`;
-  }
-
-  function practiceUI() {
-    const g = mb(); const pr = g.practice; if (!pr) return '';
-    const s = pr.forBot;
-    const left = Math.max(0, Math.ceil((pr.deadline - Date.now()) / 1000));
-    return `<div class="mb-mic practice">
-      <span class="mb-mic-face">${window.SB_AVATAR ? SB_AVATAR(s.bot.id, 74) : ''}</span>
-      <div class="mb-mic-in">
-        <span class="mb-mic-name">${esc(s.bot.name)} is up next · number ${s.n}</span>
-        <div class="mb-prac-row">
-          <span class="mb-prac-note">Write it down before ${esc(s.bot.name)} spells it — good practice, no pressure.</span>
-          <span class="mb-countdown" id="mb-countdown">${left}s</span>
-        </div>
-        <div class="mb-controls">
-          <button data-act="mbSay" class="mb-hear">${iconSVG('volume', 18)} Hear it again</button>
-        </div>
-        <div class="mb-spellrow">
-          <input class="mb-input" id="mb-prac-in" autocomplete="off" autocapitalize="off" spellcheck="false"
-            placeholder="write it here" value="${escA(pr.typed || '')}" oninput="callAct('mbPracType',this.value)"
+        <div class="mb-pay">${iconSVG("coin",16)} ${fmtN(e.pay||0)} ${e.pay===1?"coin":"coins"}</div>
+      </div>`,i=`<div class="mb-go-row">
+        ${t.filter(r=>!r.ok).length?e.addedMissed?`<span class="mb-watching">${iconSVG("check",15)} On your revision list</span>`:`<button data-act="mbAddMissed" class="mb-back2">${iconSVG("plus",15)} Add missed words to revision</button>`:""}
+        <button data-act="mbQuit" class="mb-go">${iconSVG("arrow",17)} Back to the map</button>
+        <button data-act="mbAgain" class="mb-back2">Play the second team</button></div>`;return`<div class="mb-wrap">${se({plate:oe(),cls:we(e),label:"Team Night",hud:{left:'<button data-act="mbQuit" class="mb-back">← Map</button>',center:'<span class="sg-st-title mb-ttl"><span class="mb-title">Team Night</span></span>',right:`<span class="mb-rec">${e.score.c} – ${e.score.r}</span>`},play:a,controls:i})}</div>`}function zs(){const e=he(),t=active()||{},n=(o,i)=>`<div class="mb-prow">
+        <span class="mb-pface">${o.profile?window.SB_AVATAR?SB_AVATAR(t.avatar||"bizzy",40):"":`<span class="mb-init" style="width:40px;height:40px;font-size:15px">${esc(xn(o.name||"P"+(i+1)))}</span>`}</span>
+        ${o.profile?`<span class="mb-pname"><b>${esc(t.name||"You")}</b><i>the one whose words count</i></span>`:`<input class="mb-pin" data-fkey="mbFam${i}" maxlength="18" autocomplete="off" spellcheck="false" aria-label="Player ${i+1}'s name"
+              placeholder="Player ${i+1}" value="${escA(o.name||"")}" oninput="callAct('mbFamName','${i}|'+this.value)">`}
+        <span class="mb-pbands" role="group" aria-label="Word band">${Vt.map(([r,c])=>`<button class="${o.band===r?"on":""}" data-act="mbFamBand" data-arg="${i}|${r}">${c}</button>`).join("")}</span>
+        ${o.profile||e.length<=2?'<span class="mb-pdel"></span>':`<button class="mb-pdel" data-act="mbFamDel" data-arg="${i}" aria-label="Remove player ${i+1}">${iconSVG("close",14)}</button>`}
+      </div>`,s=`<div class="mb-lobby">
+        <div class="mb-modes slimrow" role="radiogroup" aria-label="Kind of bee">${[["bee","Bee"],["champ","Champ"],["family","Family Bee night"]].map(([o,i])=>`<button class="mb-mode slim${o==="family"?" on":""}" role="radio" aria-checked="${o==="family"}" data-act="mbMode" data-arg="${o}"><b>${i}</b></button>`).join("")}</div>
+        <p class="mb-fam-note">Everyone spells on this device, in turn. Names are just for tonight — the app does not keep them.
+          Grown-ups get grown-up words. Only ${esc(t.name||"the speller")}’s words earn coins.</p>
+        <div class="mb-players">${e.map(n).join("")}</div>
+      </div>`,a=`<div class="mb-go-row">${e.length<4?'<button data-act="mbFamAdd" class="mb-back2">+ Add a player</button>':""}
+      <button data-act="mbStart" class="mb-go">${iconSVG("users",17)} Start the bee</button></div>`;return`<div class="mb-wrap">${se({plate:oe(),hud:{left:'<button data-act="mbQuit" class="mb-back">← Play</button>',center:'<span class="sg-st-title mb-ttl"><span class="mb-title">Family Bee night</span></span>',right:`<span class="mb-rec">${e.length} players</span>`},play:s,controls:a})}</div>`}const Rt=2*Math.PI*21;function Ys(e){const t=e.clock&&e.clock.ms||Fe(),n=e.clock?Math.max(0,e.clock.deadline-Date.now()):t;return`<span class="mb-clockw" aria-label="Time left on this turn"><svg viewBox="0 0 50 50" width="50" height="50" aria-hidden="true">
+      <circle cx="25" cy="25" r="21" class="mb-ring-bg"/><circle id="mb-ring" cx="25" cy="25" r="21" class="mb-ring"
+        style="stroke-dasharray:${Rt.toFixed(2)};stroke-dashoffset:${(Rt*(1-_(n/t,0,1))).toFixed(2)}"/></svg>
+      <b id="mb-clock" class="${n<=5e3?"low":""}">${Math.ceil(n/1e3)}s</b></span>`}function Nt(e,t){const n=e===t.atMic&&t.view==="stage";return`<span class="mb-chip${e.in?"":" out"}${n?" now":""}${T(e)?" mine":""}" title="${escA(M(e)+(e.in?"":" — out"))}">
+      <span class="mb-face">${ve(e,34)}</span><b>${esc(M(e))}</b><i>${e.n}</i></span>`}function Hs(e){const t=e.field.filter(s=>!(T(s)&&e.mode!=="family")),n=Math.ceil(t.length/2);return[t.slice(0,n),t.slice(n)]}const Ks=`<svg class="mb-micsvg" viewBox="0 0 40 92" width="34" height="78" aria-hidden="true"><rect x="13" y="2" width="14" height="24" rx="7" fill="#3a3346" stroke="#cdb98a" stroke-width="2"/>
+    <path d="M9 18v4a11 11 0 0 0 22 0v-4" fill="none" stroke="#cdb98a" stroke-width="2.4" stroke-linecap="round"/><path d="M20 33v50" stroke="#8a7a58" stroke-width="3"/><path d="M8 88h24" stroke="#8a7a58" stroke-width="4" stroke-linecap="round"/></svg>`;function Qs(e){const t=e.word||{},n=e.atMic,s=e.phase==="me";if(s||e.phase==="pass"){const r=n&&I(n)?n:e.field.find(T);return`<div class="mb-mic me">
+        <span class="mb-mic-face">${ve(r,64)}</span>
+        <div class="mb-mic-in"><span class="mb-mic-name">${esc(M(r))} · number ${r?r.n:e.myN}</span>
+          ${e.phase==="pass"?`<div class="mb-truth" data-live-prompt="${escA(M(r)+", your turn is next. Take the device.")}">Your turn is next — take the device.</div>`:`<div class="mb-truth" data-live-prompt="${escA("Your turn, "+M(r)+". Listen, then spell the word.")}">Listen, ask, then spell it.</div>`}</div>
+        ${s?Ys(e):""}</div>`}if(e.phase==="meDone"){const r=n&&I(n)?n:e.field.find(T);return`<div class="mb-mic ${e.meOk?"ok":"no"}">
+        <span class="mb-mic-face">${ve(r,64)}</span>
+        <div class="mb-mic-in"><span class="mb-mic-name">${esc(M(r))}</span>
+          <div class="mb-letters">${esc((e.meTry||"—").toUpperCase().split("").join(" "))}</div>
+          <div class="mb-truth" data-live-prompt="${escA(e.meOk?"Correct.":(e.timeUp&&!e.meTry?"Time ran out. ":"Not this time. ")+"The word was "+(t.w||"")+".")}">${e.meOk?"Correct":(e.timeUp&&!e.meTry?"Time ran out. ":"")+"The word was <b>"+esc(t.w||"")+"</b>"}</div>
+          ${!e.meOk&&e.hold&&!Ze()&&window.missFeedbackHTML?`<div class="mb-why">${missFeedbackHTML(t,e.meTry||"")}</div>`:""}</div></div>`}if(e.phase==="vme"||e.phase==="vmeDone")return na();if(e.phase==="vprac")return sa();if(e.phase==="vbot")return aa();if(/^bolt/.test(e.phase||""))return ta();if(/^written/.test(e.phase||""))return ea();if(e.phase==="practice"){const r=e.practice||{},c=r.forBot;return`<div class="mb-mic practice">
+        <span class="mb-mic-face">${c?ve(c,64):""}</span>
+        <div class="mb-mic-in"><span class="mb-mic-name">${esc(M(c))} is up · number ${c?c.n:""}</span>
+          <div class="mb-prac-row"><span class="mb-prac-note">Write it down before ${esc(M(c))} spells it — practice, nothing counts.</span>
+          <span class="mb-countdown" id="mb-countdown">${Math.max(0,Math.ceil((r.deadline-Date.now())/1e3))}s</span></div></div></div>`}if(e.phase==="outChoice")return`<div class="mb-mic out-card"><div class="mb-mic-in" style="align-items:center;text-align:center">
+        <span class="mb-mic-name">You finish ${Ce(g().length+1)} of ${e.field.length} — so far.</span>
+        <div class="mb-truth" data-live-prompt>The others are still standing. Finish the bee now, or watch the rest at double speed.</div></div></div>`;if(!n||I(n))return`<div class="mb-mic idle"><div class="mb-mic-in"><span class="mb-mic-name">${e.phase==="roundIn"?"The hall settles…":"…"}</span></div></div>`;const a=e.lastPractice,o=e.phase==="botSpell"&&e.botStep>=e.botLen,i=new Array(Math.max(1,e.botLen||(t.w||"").length||1)).fill("X").join(" ");return`<div class="mb-mic ${o?e.botOk?"ok":"no":""}">
+      <span class="mb-mic-face">${ve(n,64)}</span>
+      <div class="mb-mic-in"><span class="mb-mic-name">${esc(n.bot.name)} · ${n.bot.age} · number ${n.n}</span>
+        <div class="mb-letters"><span class="mb-l-ghost" aria-hidden="true">${i}</span>
+          <span class="mb-l-live" id="mb-live">${e.botOut||""}</span>${e.botOut?"":'<span class="mb-thinking">thinking…</span>'}</div>
+        ${e.botAsk&&e.botAskFor===n?On(n,e.botAsk):""}
+        ${a?`<div class="mb-prac-fb ${a.correct?"ok":"no"}">You wrote <b>${esc(a.typed.toUpperCase())}</b> — ${a.correct?"you had it too.":"not quite that time."}</div>`:""}
+      </div></div>`}function On(e,t){return`<div class="mb-answers mb-botask" data-asks="${t.map(n=>n.k).join(" ")}"><div class="mb-botask-h">${esc(e.bot.name)} asks the Pronouncer</div>${t.map(n=>`<div><b>${esc(n.label)}.</b> ${esc(n.answer)}</div>`).join("")}</div>`}function Js(e){const t=e.word||{};return e.phase==="me"?ae()?Ct():Bn(e)+ot(e):Rn(e)}function ot(e){return`<div class="mb-spellrow">
+          <input class="mb-input" id="mb-in" data-fkey="mbIn" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Spell the word"${nt()}
+            placeholder="spell it" value="${escA(e.typed||"")}" oninput="callAct('mbType',this.value)"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();callAct('mbSpell');}">
+          <button data-act="mbSpell" class="mb-submit">Spell it →</button></div>`}function Bn(e){const t=e.word||{};{const n=e.asked||{},s=je(t),a=e.atMic&&I(e.atMic)?e.atMic:e.field.find(T),o=["def","ps","org","sent","alt"].filter(r=>n[r]&&s.indexOf(r)>=0).map(r=>`<div><b>${K[r]}.</b> ${esc(r==="alt"?j(t,r).replace(/^said$/,"said aloud"):j(t,r))}</div>`).join(""),i=Qn(e,a)?["org","ps","def","sent"].filter(r=>n[r]).map(r=>en(t,r)).filter(Boolean).filter((r,c,u)=>u.indexOf(r)===c):[];return`<div class="mb-chair" role="group" aria-label="The pronouncer's chair — each question uses 3 seconds">${Ge.filter(r=>s.indexOf(r[0])>=0).map(([r,c,u])=>`<button data-act="mbAsk" data-arg="${r}" class="mb-ask${n[r]?" on":""}" data-q="${r}">${iconSVG(u,15)}<span>${c}</span></button>`).join("")}</div>
+        ${o?`<div class="mb-answers">${o}</div>`:""}
+        ${i.length?`<div class="mb-strip">${i.map(r=>`<span>${esc(r)}</span>`).join("")}</div>`:""}`}}const Xs=e=>e.phase==="me"?ot(e):Rn(e,!0);function Rn(e,t){const n=e.word||{};if(!t&&ae()&&tt(e))return Ct();if(e.phase==="meDone"&&!e.meOk&&e.hold)return Ze()?"":'<div class="mb-go-row"><button data-act="mbGoOn" class="mb-submit">Continue →</button></div>';if(e.phase==="vmeDone"&&!e.meOk&&e.hold)return'<div class="mb-go-row"><button data-act="mbGoOn" class="mb-submit">Continue →</button></div>';if(e.phase==="pass")return`<div class="mb-go-row"><button data-act="mbReady" class="mb-go">${iconSVG("play",16)} ${esc(M(e.atMic))} — ready</button></div>`;if(e.phase==="outChoice")return`<div class="mb-go-row">
+        <button data-act="mbFinishNow" class="mb-go">${iconSVG("flag",16)} Finish now</button>
+        <button data-act="mbWatch" class="mb-back2">${iconSVG("play",15)} Watch the rest (2×)</button></div>`;if(e.watch&&e.view==="stage")return`<div class="mb-go-row"><span class="mb-watching">Watching at 2×</span><button data-act="mbFinishNow" class="mb-back2">${iconSVG("flag",15)} Finish now</button></div>`;if(e.phase==="practice"){const s=e.practice||{},a=s.forBot;return`<div class="mb-spellrow">
+          <button data-act="mbSay" class="mb-hear">${iconSVG("volume",16)} Again</button>
+          <input class="mb-input" id="mb-prac-in" data-fkey="mbPrac" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Write the rival's word"${nt()}
+            placeholder="write it here" value="${escA(s.typed||"")}" oninput="callAct('mbPracType',this.value)"
             onkeydown="if(event.key==='Enter'){event.preventDefault();callAct('mbPracSkip');}">
-          <button data-act="mbPracSkip" class="mb-submit">${esc(s.bot.name)}, spell it →</button>
+          <button data-act="mbPracSkip" class="mb-submit">${esc(M(a))}, spell it →</button></div>`}if(e.phase==="written"){const s=e.wr||{};return`<div class="mb-spellrow">
+          <button data-act="mbSay" class="mb-hear">${iconSVG("volume",16)} Again</button>
+          <input class="mb-input" id="mb-in" data-fkey="mbIn" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Write the word"
+            placeholder="write it — Enter for the next" value="${escA(s.typed||"")}" oninput="callAct('mbWrType',this.value)"${nt()}
+            onkeydown="if(event.key==='Enter'){event.preventDefault();callAct('mbWrGo');}">
+          <button data-act="mbWrGo" class="mb-submit">Next →</button></div>`}if(e.phase==="bolt"){const s=e.bolt||{};return`<div class="mb-spellrow">
+          <button data-act="mbSay" class="mb-hear">${iconSVG("volume",16)} Again</button>
+          <input class="mb-input" id="mb-in" data-fkey="mbIn" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Spell the word"
+            placeholder="spell it — Enter for the next" value="${escA(s.typed||"")}" oninput="callAct('mbBoltType',this.value)"${nt()}
+            onkeydown="if(event.key==='Enter'){event.preventDefault();callAct('mbBoltGo');}">
+          <button data-act="mbBoltGo" class="mb-submit">Next →</button></div>`}return e.phase==="vprac"?`<div class="mb-go-row"><button data-act="mbVPracSkip" class="mb-submit">${esc(M(e.vprac&&e.vprac.forBot))}, answer it →</button></div>`:`<div class="mb-go-row"><span class="mb-watching">${esc(O(e.round).sub)}</span></div>`}function Zs(){const e=l(),t=O(e.round),n=g(),[s,a]=Hs(e),o=e.mode!=="family"?e.field.find(T):null,i=e.rose||At()?"":" rise";e.rose=1,setTimeout(()=>{Tn(),e.phase==="meDone"&&e.hold&&et(e)},0);const r=/^(me|meDone)$/.test(e.phase||""),c=ae()&&tt(e)?`<div class="mb-touchchair">${e.phase==="me"?Bn(e):""}${Xs(e)}</div>`:"",u=`<div class="mb-hall${e.mode==="family"?" fam":""}${r?" atmic":""}">
+        <div class="mb-bench l">${s.map(d=>Nt(d,e)).join("")}</div>
+        <div class="mb-centre${/^(me|meDone|pass)$/.test(e.phase||"")?" atmic":""}">
+          <div class="mb-ann"><span class="mb-ann-ic">${iconSVG("volume",15)}</span><p>${esc(e.announce||"")}</p></div>
+          <div class="mb-podium">${Qs(e)}${Ks}</div>${c}
+          ${o?`<div class="mb-mychair">${Nt(o,e)}</div>`:""}
         </div>
-      </div></div>`;
-  }
-
-  function viewStage() {
-    const g = mb(); const R = roundAt(g.round, alive().length); const live = alive();
-    const meTurn = g.phase === 'me';
-    const w = g.word || {};
-    const asked = g.asked || {};
-    const askBtn = (k, label, ic) => `<button data-act="mbAsk" data-arg="${k}" class="mb-ask${asked[k] ? ' on' : ''}">${iconSVG(ic, 14)} ${label}</button>`;
-    const answer = asked.def || asked.org || asked.sent || asked.ps ? `<div class="mb-answers">
-      ${/* the sentence was masked but the definition was not, and about one core
-            definition in nine contains its own headword ("aardvarks: plural of
-            aardvark"). Asking the pronouncer what a word means then handed the
-            speller its spelling, at the microphone, in the app's own bee. */''}
-      ${asked.def ? `<div><b>Definition.</b> ${esc(maskWord(w.d || '—', w.w))}</div>` : ''}
-      ${asked.org ? `<div><b>Origin.</b> ${esc(w.o || 'not recorded')}</div>` : ''}
-      ${asked.sent ? `<div><b>Sentence.</b> ${esc(maskWord(w.s || '—', w.w))}</div>` : ''}
-      ${asked.ps ? `<div><b>Part of speech.</b> ${esc(w.ps || 'not recorded')}</div>` : ''}</div>` : '';
-
-    const podium = meTurn ? `<div class="mb-mic me">
-        <span class="mb-mic-face">${window.SB_AVATAR ? SB_AVATAR(g.avatar, 74) : ''}</span>
-        <div class="mb-mic-in">
-          <span class="mb-mic-name">${esc(g.name)} · number ${g.myN}</span>
-          <div class="mb-controls">
-            <button data-act="mbSay" class="mb-hear">${iconSVG('volume', 18)} Hear it again</button>
-            ${askBtn('def', 'Definition', 'book')}${askBtn('org', 'Origin', 'sprout')}
-            ${askBtn('sent', 'Sentence', 'quote')}${askBtn('ps', 'Part of speech', 'grid')}
-          </div>
-          ${answer}
-          <div class="mb-spellrow">
-            <input class="mb-input" id="mb-in" autocomplete="off" autocapitalize="off" spellcheck="false"
-              placeholder="spell it" value="${escA(g.typed || '')}" oninput="callAct('mbType',this.value)"
-              onkeydown="if(event.key==='Enter'){event.preventDefault();callAct('mbSpell');}">
-            <button data-act="mbSpell" class="mb-submit">Spell it →</button>
-          </div>
-        </div></div>`
-      : g.phase === 'meDone' ? `<div class="mb-mic ${g.meOk ? 'ok' : 'no'}">
-        <span class="mb-mic-face">${window.SB_AVATAR ? SB_AVATAR(g.avatar, 74) : ''}</span>
-        <div class="mb-mic-in"><span class="mb-mic-name">${esc(g.name)}</span>
-          <div class="mb-letters">${(g.typed || '—').toUpperCase().split('').join(' ')}</div>
-          <div class="mb-truth">${g.meOk ? 'Correct' : 'The word was <b>' + esc(w.w) + '</b>'}</div></div></div>`
-      : (g.phase === 'vme' || g.phase === 'vmeDone') ? vocMeUI()
-      : g.phase === 'vprac' ? vocPracUI()
-      : g.phase === 'vbot' ? vocBotUI()
-      : (g.phase === 'bolt' || g.phase === 'boltIn' || g.phase === 'boltDone') ? boltUI()
-      : g.phase === 'practice' ? practiceUI()
-      : (function () {
-        const s = g.atMic;
-        if (!s || s.kind === 'me') return `<div class="mb-mic idle"><div class="mb-mic-in"><span class="mb-mic-name">…</span></div></div>`;
-        const lp = g.lastPractice;
-        /* The box is sized by a hidden ghost the full length of what is being
-           spelled, and the live letters sit on top of it. Without that, the box
-           grows a letter at a time and a long word rewraps onto a second line
-           halfway through, so it changes height mid-spell.
-           The ghost is a row of X's, not the word: it is the same width in a
-           monospace face, and it keeps the answer out of the DOM where a curious
-           reader could find it before the speller gets there.
-           The done-state used to be `botOut.length >= w.w.length`, which compares
-           a string carrying a space between every letter against a plain word —
-           so it went green about halfway, and on a misspelling of a different
-           length it could go green on the wrong letter entirely. */
-        const done = g.phase === 'botSpell' && g.botStep >= g.botLen;
-        const ghost = new Array(Math.max(1, g.botLen || (w.w || '').length || 1)).fill('X').join(' ');
-        return `<div class="mb-mic ${done ? (g.botOk ? 'ok' : 'no') : ''}">
-          <span class="mb-mic-face">${window.SB_AVATAR ? SB_AVATAR(s.bot.id, 74) : ''}</span>
-          <div class="mb-mic-in">
-            <span class="mb-mic-name">${esc(s.bot.name)} · ${s.bot.age} · number ${s.n}</span>
-            <div class="mb-letters">
-              <span class="mb-l-ghost" aria-hidden="true">${ghost}</span>
-              <span class="mb-l-live" id="mb-live">${g.botOut || ''}</span>
-              ${g.botOut ? '' : '<span class="mb-thinking">thinking…</span>'}
-            </div>
-            ${lp ? `<div class="mb-prac-fb ${lp.correct ? 'ok' : 'no'}">You wrote <b>${esc(lp.typed.toUpperCase())}</b> — ${lp.correct ? 'you had it too.' : 'not quite that time.'}</div>` : ''}
-          </div></div>`;
-      })();
-
-    /* The entrance plays ONCE, on the first paint of the hall.
-       render() rebuilds this wrapper, so leaving the animation on it replayed a
-       twelve-pixel slide on every repaint — and during a rival's spelling that is
-       several times a second. Everything inside inherits the movement, which is
-       why the staging box appeared to drift even after its own animation went. */
-    const rise = g.rose ? '' : 'animation:sb-rise .35s ease both';
-    g.rose = 1;
-    return `<div class="mb-wrap" style="${rise}">
-      <div class="mb-top">
-        <button data-act="mbQuit" class="mb-back">← Leave the hall</button>
-        <span class="mb-round">${esc(R.name)}<i>${esc(R.sub)}</i></span>
-        <span class="mb-rec">${live.length} of 11 still in</span>
-      </div>
-      <div class="mb-stage">
-        <div class="mb-spot"></div>
-        <div class="mb-ann"><span class="mb-ann-ic">${iconSVG('volume', 16)}</span><p>${esc(g.announce || '')}</p></div>
-        ${podium}
-      </div>
-      ${fieldRow()}
-    </div>`;
-  }
-  const maskWord = (s, w) => String(s || '').replace(new RegExp(String(w || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[a-z]*', 'ig'), '▁▁▁');
-
-  function viewResult() {
-    const g = mb(); const p = prog();
-    const champ = g.champ;
-    return `<div class="mb-wrap" style="animation:sb-rise .35s ease both">
-      <div class="mb-top"><button data-act="mbQuit" class="mb-back">← Arcade</button>
-        <span class="mb-title">${g.meWon ? 'Champion' : 'The bee is over'}</span></div>
-      <div class="mb-result ${g.meWon ? 'won' : ''}">
-        <span class="mb-result-face">${g.meWon ? (window.SB_AVATAR ? SB_AVATAR(g.avatar, 108) : '')
-          : (champ && window.SB_AVATAR ? SB_AVATAR(champ.kind === 'me' ? g.avatar : champ.bot.id, 108) : '')}</span>
-        <h2>${g.meWon ? 'You won the bee.' : esc((champ && champ.kind === 'bot' ? champ.bot.name : 'Nobody')) + ' takes it.'}</h2>
-        <p>${g.meWon ? 'Eleven spellers, and the microphone is yours.'
-          : 'You finished <b>' + ordinal(g.place) + '</b> of eleven.'}</p>
-        <div class="mb-pay">${iconSVG('coin', 16)} ${fmtN(g.pay)} coins</div>
-        <div class="mb-again">
-          <button data-act="mbAgain" class="mb-go">${iconSVG('crown', 17)} Another bee</button>
-          <button data-act="mbQuit" class="mb-back2">Back to the Arcade</button>
+        <div class="mb-bench r">${a.map(d=>Nt(d,e)).join("")}</div>
+      </div>`;return`<div class="mb-wrap${i}">${se({plate:oe(),cls:we(e),label:de(e)?"Bee Hall, "+P[e.circ.act].venue:"",hud:{left:'<button data-act="mbQuit" class="mb-back">← Leave</button>',center:`<span class="sg-st-title mb-ttl"><span class="mb-round">${t.name.indexOf(" · ")>0?`<span class="mb-wide">${esc(t.name.split(" · ")[0])} · </span>${esc(t.name.split(" · ")[1])}`:esc(t.name)}<i>${esc(t.sub)}</i></span></span>`,right:`<span class="mb-rec">${n.length} of ${e.field.length}<span class="mb-wide"> standing</span></span>`},play:u,controls:Js(e)})}</div>`}function ea(){const e=l();if(e.phase==="writtenIn")return`<div class="mb-mic mb-bolt"><div class="mb-mic-in" style="align-items:center;text-align:center">
+      <div class="mb-bolt-big">${(e.words||[]).length||$t}</div><div class="mb-mic-name">words to write — listen for each one</div></div></div>`;if(e.phase==="writtenDone")return Nn("The papers are marked.",e.board||[],!0);const t=e.wr||{};return`<div class="mb-mic mb-bolt"><div class="mb-mic-in">
+      <div class="mb-bolt-top"><span class="mb-bolt-clock" id="mb-wr-clock">${Math.max(0,Math.ceil((t.deadline-Date.now())/1e3))}s</span>
+        <span class="mb-bolt-score">Word ${Math.min((t.i||0)+1,(e.words||[]).length)} of ${(e.words||[]).length}</span></div>
+      <div class="mb-bolt-trail">${(t.done||[]).map(n=>`<span class="mb-bt ${n.ok?"ok":"no"}">${esc(n.w)}</span>`).join("")}</div></div></div>`}function Nn(e,t,n){return`<div class="mb-mic mb-bolt"><div class="mb-mic-in"><span class="mb-mic-name">${esc(e)}</span>
+      <div class="mb-boltboard">${t.map((s,a)=>`<div class="mb-brow${s.me?" me":""}${a===t.length-1?" last":""}">
+        <span class="mb-brank">${a+1}</span><span class="mb-bname">${esc(s.name)}</span>
+        <span class="mb-bscore">${s.score}${n&&s.of?"/"+s.of:""}</span></div>`).join("")}</div></div></div>`}function ta(){const e=l();if(e.phase==="boltIn")return`<div class="mb-mic mb-bolt"><div class="mb-mic-in" style="align-items:center;text-align:center">
+      <div class="mb-bolt-big">60</div><div class="mb-mic-name">The lightning round — get ready</div></div></div>`;if(e.phase==="boltDone")return Nn("Time. The lightning board.",e.boltBoard||[]);const t=e.bolt||{};return`<div class="mb-mic mb-bolt"><div class="mb-mic-in">
+      <div class="mb-bolt-top"><span class="mb-bolt-clock" id="mb-bolt-clock">${Math.max(0,Math.ceil((t.deadline-Date.now())/1e3))}s</span>
+        <span class="mb-bolt-score">${t.got||0} spelled</span></div>
+      <div class="mb-bolt-trail">${(t.done||[]).slice(-7).map(n=>`<span class="mb-bt ${n.ok?"ok":"no"}">${esc(n.w)}</span>`).join("")}</div></div></div>`}function na(){const e=l(),t=e.vq;if(!t)return"";const n=e.phase==="vmeDone";return`<div class="mb-mic me${n?e.meOk?" ok":" no":""}">
+      <div class="mb-mic-in">
+        <span class="mb-mic-name">${esc(e.name)} · number ${e.myN}</span>
+        <div class="mb-vword">${esc(t.w.w)} <button data-act="mbSay" class="mb-hear mb-vhear">${iconSVG("volume",15)} Hear it</button></div>
+        <div class="mb-vq" data-live-prompt="${escA(n?e.meOk?"Correct.":"Not this time. The green one is what it means.":"Your turn. What does "+t.w.w+" mean? Pick A, B, C or D.")}">What does it mean?</div>
+        <div class="mb-vopts">${t.choices.map((s,a)=>{const o=n&&e.vPick===s;return`<button class="mb-vopt${n&&s===t.answer?" right":o?" wrong":""}" ${n?"":`data-act="mbVocPick" data-arg="${a}"`}>
+            <span class="mb-vletter">${String.fromCharCode(65+a)}</span><span>${esc(maskTxt(s,t.w.w))}</span></button>`}).join("")}</div>
+        ${n&&!e.meOk&&e.hold?'<p class="mb-truth">Not this time — the green one is what it means.</p>':""}
+      </div></div>`}function sa(){const e=l(),t=e.vprac,n=e.vq;if(!t||!n)return"";const s=t.forBot;return`<div class="mb-mic practice"><div class="mb-mic-in">
+      <span class="mb-mic-name">${esc(s.bot.name)} is up · number ${s.n}</span>
+      <div class="mb-vword">${esc(n.w.w)} <button data-act="mbSay" class="mb-hear mb-vhear">${iconSVG("volume",15)} Hear it</button></div>
+      <div class="mb-prac-row"><span class="mb-prac-note">Pick one before ${esc(s.bot.name)} answers — nothing counts.</span>
+        <span class="mb-countdown" id="mb-vcount">${Math.max(0,Math.ceil((t.deadline-Date.now())/1e3))}s</span></div>
+      <div class="mb-vopts">${n.choices.map((a,o)=>`<button class="mb-vopt${t.pick===a?" picked":""}" ${t.pick==null?`data-act="mbVPracPick" data-arg="${o}"`:""}>
+        <span class="mb-vletter">${String.fromCharCode(65+o)}</span><span>${esc(maskTxt(a,n.w.w))}</span></button>`).join("")}</div>
+    </div></div>`}function aa(){const e=l(),t=e.atMic,n=e.vq;if(!t||!n||I(t))return"";const s=e.vPick==null?-1:n.choices.indexOf(e.vPick),a=s>=0,o=e.lastVPrac;return`<div class="mb-mic${a?e.vPick===n.answer?" ok":" no":""}"><div class="mb-mic-in">
+      <span class="mb-mic-name">${esc(t.bot.name)} · ${t.bot.age} · number ${t.n}</span>
+      <div class="mb-vword">${esc(n.w.w)}</div>
+      <div class="mb-letters"><span class="mb-l-ghost" aria-hidden="true">X</span><span class="mb-l-live">${a?String.fromCharCode(65+s):""}</span>${a?"":'<span class="mb-thinking">thinking…</span>'}</div>
+      <div class="mb-vopts">${n.choices.map((i,r)=>{const c=a&&i===n.answer,u=a&&i===e.vPick&&i!==n.answer;return`<button class="mb-vopt small${c?" right":u?" wrong":""}${o&&o.pick===i?" mine":""}">
+          <span class="mb-vletter">${String.fromCharCode(65+r)}</span><span>${esc(maskTxt(i,n.w.w))}</span></button>`}).join("")}</div>
+      ${o?`<div class="mb-prac-fb ${o.correct?"ok":"no"}">${o.correct?"You had it too.":"Not the one you picked."}</div>`:""}
+    </div></div>`}f.mbSay=()=>{const e=l();if(!e)return;let t=e.word;if(e.phase==="bolt"&&e.bolt&&e.words&&e.words.length?t=e.words[e.bolt.i%e.words.length]:e.phase==="written"&&e.wr&&e.words?t=e.words[e.wr.i]:e.vq&&/^v(me|meDone|prac|bot)$/.test(e.phase)&&(t=e.vq.w),e.phase==="me")return f.mbAsk("say");t&&t.w&&(F(),B(t.w))};const Ln={greek:/ph|ch|rh|y/,french:/eau|ette|esque|oir|que$|et$|ille/,endings:/(able|ible|ance|ence|ant|ent)$/};function oa(e){const t=(e.asks||[]).filter((i,r,c)=>c.indexOf(i)===r&&i!=="say");if(!t.length)return"";const n=e.rec||{w:e.w};let s="";if(t.indexOf("org")>=0){const i=Zt(n),r=i&&Ln[i],c=r&&String(e.w).match(r);c&&(s=c[0])}if(!s&&t.indexOf("ps")>=0){const i=String(e.w).match(Ln.endings);i&&(s=i[0])}const a=t.map(i=>K[i]).join(" and "),o=t.indexOf("org")>=0&&n.o?" — "+esc(te(n.o).split(/[ ,;(]/)[0]):"";return`You asked ${a} on <b>${esc(e.w)}</b>${o}${e.ok?s?` — and spelt the <b>${esc(s)}</b> right.`:" — and spelt it right.":" — one to practise."}`}function ia(){const e=l(),t=$e(),n=e.champ,s=e.mine.filter(x=>x.ok),a=e.mine.filter(x=>!x.ok),o=e.mine.map(oa).filter(Boolean).slice(0,5),i=e.meWon?e.co?"Co-champion":"Champion":"The bee is over",r=e.meWon?e.co?"You share the title.":"You won the bee.":e.co?esc(e.co.map(M).join(", "))+" share the title.":esc(M(n)||"Nobody")+" takes it.",c=e.mode==="family"?"Family Bee night · "+e.field.length+" spellers":e.meWon?e.field.length+" spellers, and the microphone is yours.":"You finished <b>"+Ce(e.place)+"</b> of "+e.field.length+".",u=x=>`<span class="mb-wchip ${x.ok?"ok":"no"}">${esc(x.w)}</span>`,d=`<div class="mb-result${e.meWon?" won":""}">
+        <span class="mb-result-face">${n?ve(e.meWon?e.field.find(T):n,92):""}</span>
+        <h2 data-live-prompt>${r}</h2><p>${c}</p>
+        ${e.mode==="family"?`<div class="mb-boltboard fam">${e.places.map((x,m)=>`<div class="mb-brow${T(x.s)?" me":""}"><span class="mb-brank">${Ce(x.place)}</span><span class="mb-bname">${esc(M(x.s))}</span></div>`).join("")}</div>`:""}
+        <div class="mb-recap">
+          <div class="mb-rc-h">${s.length} of ${e.mine.length} spelt right</div>
+          ${e.mine.length?`<div class="mb-wchips">${e.mine.map(u).join("")}</div>`:""}
+          ${o.length?`<div class="mb-helped"><div class="mb-rc-h">What the Chair did</div>${o.map(x=>`<p>${x}</p>`).join("")}</div>`:""}
+          ${e.lvlNote?`<p class="mb-lvlnote">${esc(e.lvlNote)}</p>`:""}
+          ${e.lvlUp?`<p class="mb-lvlnote">Ready for ${me[e.lvlUp]}? <button data-act="mbLevelUp" data-arg="${e.lvlUp}" class="mb-lvl">Move up to ${me[e.lvlUp]}</button></p>`:""}
         </div>
-        ${p.played ? `<div class="mb-hist">${p.played} ${p.played === 1 ? 'bee' : 'bees'} · ${p.wins || 0} won · best ${ordinal(p.best || 11)}</div>` : ''}
-      </div>
-      ${fieldRow()}
-    </div>`;
-  }
-
-  window.MOCKBEE = {
-    open: () => app2.mbOpen(),
-    view: () => { const g = mb(); if (!g) return viewLobby();
-      return g.view === 'stage' ? viewStage() : g.view === 'result' ? viewResult() : viewLobby(); },
-    stats: () => prog(),
-  };
-
-  /* keyboard: Enter submits from anywhere on the speller's turn, and moves
-     the rival on from anywhere during the 30-second write-along window */
-  window.addEventListener('keydown', e => { try {
-    const g = mb(); if (!g || state.nav !== 'mockbee') return;
-    if (e.key !== 'Enter') return;
-    if (g.phase === 'me') { e.preventDefault(); app2.mbSpell(); }
-    else if (g.phase === 'practice') { e.preventDefault(); app2.mbPracSkip(); }
-  } catch (_) {} });
-})();
+        <div class="mb-pay">${iconSVG("coin",16)} ${fmtN(e.pay||0)} ${e.pay===1?"coin":"coins"}${e.contest?" · podium":""}</div>
+      </div>`,h=de(e),$=`<div class="mb-go-row">
+        ${a.length?e.addedMissed?`<span class="mb-watching">${iconSVG("check",15)} On your revision list</span>`:`<button data-act="mbAddMissed" class="mb-back2">${iconSVG("plus",15)} Add missed words to revision</button>`:""}
+        ${h?`<button data-act="mbQuit" class="mb-go">${iconSVG("arrow",17)} Back to the map</button>
+        <button data-act="mbAgain" class="mb-back2">Play the hall again</button>`:`<button data-act="mbAgain" class="mb-go">${iconSVG("crown",17)} Another bee</button>
+        <button data-act="mbLobby" class="mb-back2">Change the bee</button>`}</div>`;return`<div class="mb-wrap">${se({plate:oe(),cls:we(e),label:h?"Bee Hall, "+P[h.act].venue:"",hud:{left:`<button data-act="mbQuit" class="mb-back">${h?"← Map":"← Play"}</button>`,center:`<span class="sg-st-title mb-ttl"><span class="mb-title">${i}</span></span>`,right:`<span class="mb-rec">${h?'<span class="mb-wide">Bee </span>Hall '+Mt[P[h.act].n]:t.played?t.played+(t.played===1?" bee":" bees")+" · "+(t.wins||0)+" won":e.field.length+" spellers"}</span>`},play:d,controls:$})}</div>`}window.MOCKBEE={open:e=>f.mbOpen(e),view:()=>{const e=l();return e?e.mode==="team"?e.view==="stage"?Ws():e.view==="result"?Us():qs():e.mode==="venue"&&e.view==="lobby"?_s():e.view==="stage"?Zs():e.view==="result"?ia():e.view==="family"?zs():Cn():Cn()},stats:()=>$e(),rivals:e=>Ne.map(t=>({id:t.id,name:t.name,age:t.age,lvl:t.lvl,nerve:t.nerve,voc:t.voc,spec:t.spec,vary:t.vary,face:Y(t,e)})),card:()=>{const e=active()||{},t=W[Z(e)],n=$e();return{title:"Mock Spelling Bee",promise:t.rivals+" rivals, one microphone, eight minutes. Ask the pronouncer anything.",best:n.played?(n.wins||0)+" won · best "+Ce(n.best||t.rivals+1):"",route:"#/mockbee"}},faces:()=>Ne.map(e=>({id:e.id,name:e.name,face:Y(e)})),annHave:()=>[...Kt],vocQ:e=>ft(e),chair:e=>je(e).map(t=>({k:t,label:K[t],answer:j(e,t)})),strip:(e,t)=>en(e,t),bands:()=>JSON.parse(JSON.stringify(W)),roundAt:(e,t)=>O(e,t),draw:(e,t)=>state.mb&&state.mb.field?G(e,O(t)):[],cap:Re,qCost:rt,turnMs:it,circuit:{halls:()=>JSON.parse(JSON.stringify(P)),fields:()=>JSON.parse(JSON.stringify(ie)),lectern:()=>JSON.parse(JSON.stringify(Ie)),calls:()=>JSON.parse(JSON.stringify(ye)),raven:()=>ke.map(e=>({id:e.id,name:e.name,age:e.age,tell:e.tell,face:Ee(e),own:e.face,alt:e.alt})),classify:(e,t)=>Qe(e,t),firstLang:e=>ue(e),report:()=>state.mb&&state.mb.report||null}},window.addEventListener("keydown",e=>{try{const t=l();if(!t||state.nav!=="mockbee")return;if(t.mode==="team"&&t.phase==="tCall"&&!e.metaKey&&!e.ctrlKey&&!e.altKey){const n=e.target;if(n&&(n.tagName==="INPUT"||n.tagName==="TEXTAREA"))return;if(/^[1-9]$/.test(e.key)){e.preventDefault(),f.tnPick(+e.key-1);return}if(e.key==="Enter"){e.preventDefault(),f.tnSend();return}return}if(e.key!=="Enter")return;if(t.mode==="team"&&t.phase==="me"&&t.tlev&&t.tlev.shown){e.preventDefault(),f.tnLevelOn();return}t.phase==="me"?(e.preventDefault(),f.mbSpell()):(t.phase==="meDone"||t.phase==="vmeDone")&&t.hold?(e.preventDefault(),f.mbGoOn()):t.phase==="practice"?(e.preventDefault(),f.mbPracSkip()):t.phase==="pass"&&(e.preventDefault(),f.mbReady())}catch{}})})();
